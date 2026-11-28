@@ -1,5 +1,5 @@
 {
-  "version": "2.10",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.10-chrome.zip",
-  "notes": "Rettelse: på JFM-medierne (fyens.dk m.fl.) hentes artiklens brødtekst nu igen, når artiklen er fri at læse, så overskrifterne kan tage navne med (fx »Imerco«). Virkede ikke i v2.08 og v2.09."
+  "version": "2.11",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.11-chrome.zip",
+  "notes": "Nyt: på Ekstra Bladet står kortene i midten af rækken, når et kort er skjult, og de øverste artikler forsvinder ikke længere over sidens top med en annonceblokker som AdGuard. På JFM-medierne er der intet hul i karrusellerne, og pilene passer til de kort, der er tilbage."
 }

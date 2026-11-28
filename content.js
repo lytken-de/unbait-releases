@@ -461,7 +461,7 @@
     selfWrite(() => hiddenGroups.forEach(g => g.removeAttribute("data-unbait-hide")));
     hiddenGroups.clear();
     selfWrite(() => hiddenChasers.forEach(c => c.removeAttribute("data-unbait-hide")));
-    hiddenChasers.clear();
+    hiddenChasers.clear();    syncCarouselSlides();
   }
 
   // EB: plus-henvisninger under et kort ("+ Ejer stort palæ"). De fjernes altid helt (også ved
@@ -524,13 +524,44 @@
       document.querySelectorAll(".splitblock__grid > .splitblock__column").forEach(c =>
         groups.push([c, c.querySelectorAll(":scope > .block").length && onlyCards(c) ? cardsIn(c) : []]));
       document.querySelectorAll(".splitblock").forEach(r => groups.push([r, onlyCards(r) ? cardsIn(r) : []]));
+      // Karrusellen (fx strimlen øverst på artikelsiderne): pladsen om et skjult kort skjules, så de andre rykker sammen,
+      // og er alle kort skjult, hele karrusellen
+      document.querySelectorAll(".carousel__item").forEach(i => groups.push([i, cardsIn(i)]));
+      document.querySelectorAll(".carousel").forEach(c => groups.push([c, cardsIn(c)]));
     }
     if (!groups.length && !hiddenGroups.size) return;
     groups.forEach(([g, items]) => {
       const all = items.length > 0 && [...items].every(i => i.getAttribute("data-unbait-hide") === "remove");
       if (all && !hiddenGroups.has(g)) { selfWrite(() => g.setAttribute("data-unbait-hide", "remove")); hiddenGroups.add(g); }
       else if (!all && hiddenGroups.has(g)) { selfWrite(() => g.removeAttribute("data-unbait-hide")); hiddenGroups.delete(g); }
+    });    syncCarouselSlides();
+  }
+
+  // JFM's karrusel-script tæller pladserne ([data-carousel-item]) til pilene og bladringen, også de skjulte, og regner
+  // kun forfra, når vinduet skifter størrelse. Skjulte pladser mister derfor mærket, og der sendes en resize-besked
+  // (bevidst valg; den når også sidens andre scripts). Karrusellen starter så forfra
+  const unmarkedSlides = new Map();
+  function syncCarouselSlides() {
+    if (!JFM) return;
+    const changed = new Set();
+    document.querySelectorAll(".carousel__item[data-carousel-item]").forEach(i => {
+      if (i.getAttribute("data-unbait-hide") !== "remove") return;
+      unmarkedSlides.set(i, i.getAttribute("data-carousel-item"));
+      selfWrite(() => i.removeAttribute("data-carousel-item"));
+      changed.add(i.closest("[data-carousel]"));
     });
+    for (const [i, v] of [...unmarkedSlides]) {
+      if (!i.isConnected) { unmarkedSlides.delete(i); continue; }
+      if (i.getAttribute("data-unbait-hide") === "remove") continue;
+      selfWrite(() => i.setAttribute("data-carousel-item", v));
+      unmarkedSlides.delete(i);
+      changed.add(i.closest("[data-carousel]"));
+    }
+    changed.delete(null);
+    if (!changed.size) return;
+    // Uden transform starter scriptet forfra; ellers kunne en karrusel med færre kort stå for langt ude
+    changed.forEach(c => { const t = c.querySelector("[data-carousel-container]"); if (t) selfWrite(() => { t.style.transform = ""; }); });
+    window.dispatchEvent(new Event("resize"));
   }
 
   const JFM_CARD = "article.teaser, li.list__item";
@@ -662,7 +693,11 @@
       ".unbait-ph:focus-visible{outline:2px solid #2563eb !important}" +
       // Titlerne i EB's videoliste (højre kolonne) får 3 linjer i stedet for 2 (plads nok i
       // kortet): 14 px skrift og 18 px linjer, så 3 linjer og datoen kan være i kortets 81 px (billedets højde)
-      (SITE === "eb" ? "#videoListRightcolumn a.video-card .video-clip-title{-webkit-line-clamp:3 !important;line-clamp:3 !important}" : "");
+      (SITE === "eb" ? "#videoListRightcolumn a.video-card .video-clip-title{-webkit-line-clamp:3 !important;line-clamp:3 !important}" +
+        // Er et kort fjernet fra en EB-række, centreres de andre, så hullet ikke står i den ene side. Kortene må ikke
+        // blive bredere: EB beregner billede, skrift og løbende tekst til kortets faste bredde (bevidst valg).
+        // Rækker med ét stort kort og små ved siden af (main-others) røres ikke (bevidst valg)
+        ".dre-group:not(.dre-group--main-others)>.dre-group__content:has(>.dre-item[data-unbait-hide='remove']){justify-content:center !important}" : "");
     (document.head || document.documentElement).appendChild(st);
   }
 
@@ -1451,8 +1486,31 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     }
   }, { rootMargin: "200% 0px" });  // to skærmhøjder frem: overskrifterne er klar, før man scroller ned til dem
 
+  // EB trækker indholdet op over annoncebaggrunden (#wallpaperBackground, 2020 px) med negativ margen. Skjuler fx en
+  // annonceblokker baggrunden, havner de øverste kort over sidens top; så sættes margenen til 0, som EB selv gør
+  // ved mellembredderne. ResizeObserver fanger også skjul, der ikke ændrer DOM'en (fx et stylesheet fra en udvidelse)
+  let wallpaperFixed = null, wallpaperSeen = null, wallpaperRO = null;
+  function ebWallpaperFix(on = enabled) {
+    if (SITE !== "eb") return;
+    const wp = document.getElementById("wallpaperBackground"), sc = document.querySelector(".sitecontent--desktop");
+    if (wp !== wallpaperSeen) {
+      wallpaperRO ??= new ResizeObserver(() => ebWallpaperFix());
+      if (wallpaperSeen) wallpaperRO.unobserve(wallpaperSeen);
+      if (wp) wallpaperRO.observe(wp);
+      wallpaperSeen = wp;
+    }
+    const hidden = !wp || wp.offsetHeight === 0;
+    // Kun hvor EB's egen margen er negativ (måles, før margenen sættes til 0)
+    const want = on && hidden && sc && (sc === wallpaperFixed || parseFloat(getComputedStyle(sc).marginTop) < 0) ? sc : null;
+    if (want === wallpaperFixed) return;
+    if (wallpaperFixed) wallpaperFixed.style.removeProperty("margin-top");
+    if (want) want.style.setProperty("margin-top", "0px", "important");
+    wallpaperFixed = want;
+  }
+
   function scan() {
     if (!enabled) return;
+    ebWallpaperFix();
     scanText = new Map();
     try { scanInner(); } finally { scanText = null; }
   }
@@ -1517,6 +1575,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     timers.forEach(clearTimeout); timers.clear();
     io.disconnect(); waiting.clear();
     unhideAll();                           // slukket: alt vises igen
+    ebWallpaperFix(false);
     for (const el of [...tracked]) resetCard(el, true);
     processedCount = 0; failCount = 0; lastError = "";
     showStatus("Slukket");
