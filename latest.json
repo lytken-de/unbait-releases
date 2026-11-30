@@ -1,5 +1,5 @@
 {
-  "version": "2.11",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.11-chrome.zip",
-  "notes": "Nyt: på Ekstra Bladet står kortene i midten af rækken, når et kort er skjult, og de øverste artikler forsvinder ikke længere over sidens top med en annonceblokker som AdGuard. På JFM-medierne er der intet hul i karrusellerne, og pilene passer til de kort, der er tilbage."
+  "version": "2.12",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.12-chrome.zip",
+  "notes": "Nyt: AI-ikonet kan nu klikkes på kort, hvor overskriften står hen over et billede (Y.dk og Jyllands-Posten). Ved videoartikler bruges henvisninger som »Se hele videoen …« ikke længere, og artiklens egen titel sendes med, når der intet andet uddrag er."
 }
