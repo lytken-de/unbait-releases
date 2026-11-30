@@ -578,6 +578,7 @@
     if (c) {
       if (restore && c.nodes && c.showing === "ai") el.replaceChildren(...c.nodes);
       el.querySelector(".unbait-toggle")?.remove();
+      unliftStale();
       if (c.jobId) chrome.runtime.sendMessage({ action: "cancelJob", jobId: c.jobId }).catch(() => {});   // opgaven kan være færdig
     }
     cards.delete(el);
@@ -691,6 +692,9 @@
       "border-radius:4px !important;padding:3px 8px !important;margin:2px 0 !important;cursor:pointer !important;text-align:left !important;" +
       "text-transform:none !important;letter-spacing:normal !important;font-style:normal !important;font-weight:400 !important}" +
       ".unbait-ph:focus-visible{outline:2px solid #2563eb !important}" +
+      // Overskriftens lag løftet over kortets usynlige link (liftCovered): klik går igennem laget til linket, undtagen på ikonet
+      "[data-unbait-lift]{z-index:2147483646 !important;pointer-events:none !important}[data-unbait-lift='static']{position:relative !important}" +
+      "[data-unbait-lift] .unbait-toggle{pointer-events:auto !important}" +
       // Titlerne i EB's videoliste (højre kolonne) får 3 linjer i stedet for 2 (plads nok i
       // kortet): 14 px skrift og 18 px linjer, så 3 linjer og datoen kan være i kortets 81 px (billedets højde)
       (SITE === "eb" ? "#videoListRightcolumn a.video-card .video-clip-title{-webkit-line-clamp:3 !important;line-clamp:3 !important}" +
@@ -766,6 +770,39 @@
     btn.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); openCardMenu(el, btn); });
     btn.addEventListener("mousedown", (e) => { if (e.button === 2) e.stopPropagation(); });
     placeToggle(cards.get(el), el, btn);
+    coverCheck.observe(btn);
+  }
+
+  // Ligger overskriften i et lag under kortets usynlige link (fx Y.dk og JP: tekst over billede), kan ikonet ikke
+  // klikkes, uanset dets z-index. Når ikonet er synligt, tjekkes det; er det dækket af et link i samme kort, løftes
+  // laget (barnet af det fælles forældreelement) over linket og gøres gennemsigtigt for klik, undtagen ikonet.
+  const coverCheck = new IntersectionObserver((entries) => {
+    for (const en of entries) {
+      if (!en.isIntersecting) continue;
+      coverCheck.unobserve(en.target);
+      requestAnimationFrame(() => liftCovered(en.target));
+    }
+  });
+  const coverAt = (btn) => {
+    const q = btn.getBoundingClientRect();
+    if (!q.width || q.bottom < 0 || q.top > innerHeight || q.right < 0 || q.left > innerWidth) return null;
+    const hit = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2);
+    return hit && !btn.contains(hit) ? hit : null;
+  };
+  function liftCovered(btn) {
+    const el = btn.isConnected ? btn.closest("[data-unbait]") : null;   // kortet kan være fjernet af siden
+    const link = el ? coverAt(btn)?.closest("a[href]") : null;
+    if (!link || link.contains(btn)) return;
+    const card = cardRoot(el);
+    let layer = btn;
+    while (layer.parentElement && !layer.parentElement.contains(link)) layer = layer.parentElement;
+    if (!card.contains(link) || !card.contains(layer) || layer === btn || layer.matches("[data-unbait-lift]")) return;
+    selfWrite(() => { layer.dataset.unbaitLift = getComputedStyle(layer).position === "static" ? "static" : "1"; });
+    if (coverAt(btn)) selfWrite(() => { delete layer.dataset.unbaitLift; });   // hjalp ikke: laget sættes tilbage
+  }
+  // Et løftet lag uden AI-ikon sættes tilbage (kortet er nulstillet, eller originalen beholdes uden omskrivning)
+  function unliftStale() {
+    document.querySelectorAll("[data-unbait-lift]:not(:has(.unbait-toggle))").forEach(n => { delete n.dataset.unbaitLift; });
   }
   // Ikonet sættes efter sidste ord (i stedet for pladsholderen) eller, ved originalen, sidst i overskriften
   function placeToggle(c, el, btn) {
@@ -815,8 +852,12 @@
     "[class*='article__body']", "[class*='bodytext']", "[class*='article-content']", "article"];
   const NOT_BODY = "aside, nav, footer, figure, figcaption, [class*='related'], [class*='relateret'], [class*='teaser'], [class*='Teaser'], [class*='recommend'], [class*='anbefal'], [class*='list'], [class*='paywall'], [class*='newsletter'], [class*='nyhedsbrev']";
 
+  // En kort tekst, der kun henviser til en video (»Se hele videoen på … YouTube-kanal her«), siger intet om historien
+  const VIDEO_REF = /^(se|klik|tryk|kig|find)\b[^.!?]{0,100}\b(video\w*|klip(pet)?|youtube\w*)\b/i;
+
   // finalUrl: adressen, serveren omdirigerede til (fx B.T.: …/fyrer-123 -> …/nu-er-det-besluttet-fyrer-123)
-  async function extractExcerpt(html, articleUrl, finalUrl = "") {
+  // headline: kortets overskrift (artiklens titel sendes kun med, hvis den siger mere end den)
+  async function extractExcerpt(html, articleUrl, finalUrl = "", headline = "") {
     const doc = new DOMParser().parseFromString(html, "text/html");
     // Siden skal være den artikel, vi bad om (ikke fx en login- eller forside efter omdirigering)
     const canonLink = doc.querySelector("link[rel='canonical']")?.href;
@@ -845,6 +886,7 @@
       t = (t || "").replace(/\s+/g, " ").trim();
       if (t.length < 30) return;
       if (siteDescriptions().has(t)) return;   // mediets generelle beskrivelse er ikke et uddrag
+      if (t.length <= 120 && VIDEO_REF.test(t)) return;
       if (/cookie|abonnement|log ind|annonce|del artiklen|læs også/i.test(t)) return;
       if (parts.some(p => p.includes(t) || t.includes(p))) return;
       parts.push(t);
@@ -894,6 +936,13 @@
         if (p.closest(NOT_BODY)) return;
         if (parts.join(" ").length < EXCERPT_MAX) add(p.textContent);
       });
+    }
+    // Intet uddrag (fx en videoartikel): artiklens egen titel, når den siger mere end kortets overskrift (fx et citat)
+    if (!parts.length && canonical) {
+      const title = (doc.querySelector("meta[property='og:title']")?.content || chosen.find(a => typeof a.headline === "string")?.headline || "")
+        .replace(/\s+/g, " ").trim();
+      const want = headlineKey(headline);
+      if (title && want && !want.includes(headlineKey(title))) return "Artiklens titel: " + title.slice(0, EXCERPT_MAX);
     }
     return parts.join("\n").slice(0, EXCERPT_MAX);
   }
@@ -1138,7 +1187,7 @@
         html = r?.html || ""; finalUrl = r?.finalUrl || "";
       }
       if (!html) return "";
-      return tv2Entry ? tv2EntryPost(html, url) : tv2Live ? tv2LivePost(html, url, headline) : await extractExcerpt(html, url, finalUrl);
+      return tv2Entry ? tv2EntryPost(html, url) : tv2Live ? tv2LivePost(html, url, headline) : await extractExcerpt(html, url, finalUrl, headline);
     } catch { return ""; }
   }
 
@@ -1250,7 +1299,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   // Omskrivningen fjernes – originalen sættes tilbage (hvis den vises), AI-ikonet fjernes, og var kortet
   // omskrevet, tælles »Omskrevet« ned. Bruges af »Behold originalen« og når genkontrollen ikke gav en omskrivning
   function dropRewrite(el, c) {
-    selfWrite(() => { if (c.showing === "ai" && c.nodes) el.replaceChildren(...c.nodes); el.querySelector(".unbait-toggle")?.remove(); });
+    selfWrite(() => { if (c.showing === "ai" && c.nodes) el.replaceChildren(...c.nodes); el.querySelector(".unbait-toggle")?.remove(); unliftStale(); });
     inserted.delete(el);
     if (c.rewritten) processedCount = Math.max(0, processedCount - 1);
     c.rewritten = null; c.showing = "original"; c.span = null; c.anchor = null;
