@@ -582,15 +582,16 @@ const isGemini = (p) => p === "gemini" || p === "gemini_free";
 
 // feedback: kun i andet forsøg – fortæller AI'en, hvorfor det forrige svar blev afvist
 // label: mærkatet på forsidekortet (fx "chok-sag"), sendes med under overskriften
+// genre: linjen om meningsindlæg og ledere fra indholdsscriptet (fx "Meningsindlæg af … Overskriften er skribentens …")
 // urlText: teksten fra artiklens adresse – bruges, når der intet uddrag er, og
 // også, når uddraget er kort (under SHORT_EXCERPT tegn)
 // Beskeden til AI'en (for sig, så puljen kan skønne tokens, før modellen er valgt)
-function buildUserMsg(text, context, feedback, label, urlText) {
+function buildUserMsg(text, context, feedback, label, urlText, genre = "") {
   // Meget korte overskrifter ("Stopper!") er også overskrifter – og har mest brug for uddraget
   const short = wordCount(text) <= 3;
   const note = short && context ? "\n\n(Overskriften er meget kort og fortæller ikke, hvad historien handler om. Brug uddraget til at skrive en overskrift, der gør det.)" : "";
   const urlLine = urlText ? "Teksten i artiklens adresse (uden æ, ø og å): " + urlText : "";
-  return "Overskrift: " + text + (label ? "\nMærkat på forsiden: " + label : "") + note + (context
+  return "Overskrift: " + text + (label ? "\nMærkat på forsiden: " + label : "") + (genre ? "\n" + genre : "") + note + (context
       ? "\n\nUddrag af artiklen:\n" + context + (urlLine ? "\n\n" + urlLine : "")
       : "\n\n(Intet uddrag tilgængeligt)" + (urlLine ? "\n" + urlLine : "")) +
     (feedback ? "\n\n" + feedback : "");
@@ -613,9 +614,9 @@ function logAnswerModel(key, who, chosen, answered) {
 // =====================================================================
 // AI_TIMEOUT_MS (30 s for selve kaldet) står i shared.js sammen med fanens tidsgrænser
 const FIX_ATTEMPTS = 4;        // højst så mange tilpasninger af kaldet efter HTTP 400
-async function callAI({ text = "", settings, context = "", signal, feedback = "", label = "", urlText = "", pre = null, raw = null }) {
+async function callAI({ text = "", settings, context = "", signal, feedback = "", label = "", urlText = "", genre = "", pre = null, raw = null }) {
   const prompt = raw ? raw.system : settings.prompt;
-  const userMsg = raw ? raw.user : buildUserMsg(text, context, feedback, label, urlText);
+  const userMsg = raw ? raw.user : buildUserMsg(text, context, feedback, label, urlText, genre);
   if (!isProvider(settings.provider)) throw new Error("Ukendt udbyder: " + settings.provider);
   const ollama = settings.provider === "ollama";
   const model = ollama ? String(settings.model || "").trim() : pickModel(settings.provider, settings.model)?.id || FIXED_MODELS[settings.provider];
@@ -1068,7 +1069,7 @@ function takeEarlyCancel(jobId) {
 const LIVE_PREFIX = /^\s*live\s*:\s*/i;
 const stripLive = (t) => String(t).replace(/^\s*live\b\s*:?\s*/i, "");
 
-async function rewriteHeadline({ text, article, context, label = "", urlText = "", jobId, force = false }) {
+async function rewriteHeadline({ text, article, context, label = "", genre = "", urlText = "", jobId, force = false }) {
   maybeCleanCache().catch(warnErr("cache-oprydning"));
   const settings = await getSettings(); // fast øjebliksbillede for hele opgaven
   if (!settings.enabled) return { error: "UnbaitDK er slukket" };
@@ -1076,7 +1077,7 @@ async function rewriteHeadline({ text, article, context, label = "", urlText = "
   if (!force && await isKept(article, text)) return { kept: true };   // »Behold originalen«
 
   const key = await cacheKeyFor(article, text, await settingsSignature(settings));
-  const excerptHash = await sha((context || "") + (label ? "\n#" + label : ""));
+  const excerptHash = await sha((context || "") + (label ? "\n#" + label : "") + (genre ? "\n=" + genre : ""));
   // Cache: samme artikel, overskrift og indstillinger – og samme uddrag
   // Et nyt svar (under 2 timer) bruges, selv om uddraget afviger lidt: EB's artikelsider ændrer
   // sig fra hentning til hentning (fx tidspunkter), og det må ikke koste et nyt kald.
@@ -1100,7 +1101,7 @@ async function rewriteHeadline({ text, article, context, label = "", urlText = "
   if (!flight) {
     const ctrl = new AbortController();
     flight = { ctrl, waiters: new Set() };
-    flight.promise = runRewrite({ text, article, context, label, urlText, settings, key, excerptHash, force, ctrl })
+    flight.promise = runRewrite({ text, article, context, label, genre, urlText, settings, key, excerptHash, force, ctrl })
       .finally(() => { if (inFlight.get(flightKey) === flight) inFlight.delete(flightKey); });   // kun sin egen post
     inFlight.set(flightKey, flight);
   }
@@ -1140,12 +1141,12 @@ async function runRewrite(job) {
 
 // Op til to AI-kald: et afvist svar prøves én gang mere med det samme – AI'en svarer ikke ens hver gang – og andet
 // forsøg får at vide, hvorfor det første blev afvist. Giver den godkendte overskrift (uden »Live:«) eller "".
-async function rewriteAttempts({ text, aiText, context, label, urlText, settings, ctrl, liveMatch, st, logHeadline }) {
+async function rewriteAttempts({ text, aiText, context, label, genre, urlText, settings, ctrl, liveMatch, st, logHeadline }) {
   // Adressens tekst sendes med, når der intet uddrag er, eller uddraget er kort
   const useUrl = urlText && (!context || context.length < SHORT_EXCERPT) ? urlText : "";
   let feedback = "";
   for (let attempt = 1; attempt <= 2; attempt++) {
-    let { text: rewritten, truncated } = await enqueue((signal) => callPooled({ aiText, context, label, useUrl, feedback, settings, signal, ctrl, st }));
+    let { text: rewritten, truncated } = await enqueue((signal) => callPooled({ aiText, context, label, genre, useUrl, feedback, settings, signal, ctrl, st }));
     if (liveMatch) rewritten = stripLive(rewritten);   // ordet tæller ikke med i ordgrænsen
     let reason = rejectReason(aiText, rewritten, truncated, attempt === 1 ? settings.maxWordsFirst : settings.maxWordsRetry);
     // Free Models Router kan vælge en sikkerhedsmodel, der svarer "User Safety: safe" – det er ikke en overskrift
@@ -1162,12 +1163,12 @@ async function rewriteAttempts({ text, aiText, context, label, urlText, settings
 }
 
 // Ét kald gennem puljen: den valgte model, eller den første ledige i brugerens liste. st.used = den model, der blev brugt
-async function callPooled({ aiText, context, label, useUrl, feedback, settings, signal, ctrl, st }) {
+async function callPooled({ aiText, context, label, genre, useUrl, feedback, settings, signal, ctrl, st }) {
   const both = AbortSignal.any ? AbortSignal.any([signal, ctrl.signal]) : signal;
-  const chars = settings.prompt.length + buildUserMsg(aiText, context, feedback, label, useUrl).length;
+  const chars = settings.prompt.length + buildUserMsg(aiText, context, feedback, label, useUrl, genre).length;
   const tg = await chooseTarget(settings, chars, both);
   st.used = tg.settings;
-  try { return await callAI({ text: aiText, settings: tg.settings, context, signal: both, feedback, label, urlText: useUrl, pre: tg.pre }); }
+  try { return await callAI({ text: aiText, settings: tg.settings, context, signal: both, feedback, label, genre, urlText: useUrl, pre: tg.pre }); }
   catch (e) {
     // Udbyderen er overbelastet eller har sagt stop: modellen hviler et minut, og næste forsøg tager den næste i puljen
     // Ikke Kilo – den har sin egen pause på 15 minutter (gateOnce), og minuttet her ville kun forsinke beskeden

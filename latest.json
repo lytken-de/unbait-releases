@@ -1,5 +1,5 @@
 {
-  "version": "2.12",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.12-chrome.zip",
-  "notes": "Nyt: AI-ikonet kan nu klikkes på kort, hvor overskriften står hen over et billede (Y.dk og Jyllands-Posten). Ved videoartikler bruges henvisninger som »Se hele videoen …« ikke længere, og artiklens egen titel sendes med, når der intet andet uddrag er."
+  "version": "2.13",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.13-chrome.zip",
+  "notes": "Nyt: meningsindlæg og ledere genkendes (B.T., Ekstra Bladet, Politiken, Berlingske, Jyllands-Posten, JFM-medierne og Y.dk). AI'en får at vide, at overskriften er skribentens eller avisens egen holdning, og hvem der har skrevet den, så skribentens krav ikke bliver lagt i munden på den, der omtales."
 }

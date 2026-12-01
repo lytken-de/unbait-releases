@@ -857,7 +857,8 @@
 
   // finalUrl: adressen, serveren omdirigerede til (fx B.T.: …/fyrer-123 -> …/nu-er-det-besluttet-fyrer-123)
   // headline: kortets overskrift (artiklens titel sendes kun med, hvis den siger mere end den)
-  async function extractExcerpt(html, articleUrl, finalUrl = "", headline = "") {
+  // info: fyldes med artiklens type (meningsindlæg/leder og forfattere), se pageGenre
+  async function extractExcerpt(html, articleUrl, finalUrl = "", headline = "", info = {}) {
     const doc = new DOMParser().parseFromString(html, "text/html");
     // Siden skal være den artikel, vi bad om (ikke fx en login- eller forside efter omdirigering)
     const canonLink = doc.querySelector("link[rel='canonical']")?.href;
@@ -917,6 +918,7 @@
     const chosen = matching.length ? matching
       : (canonical && articles.length === 1 && anonymous.length === 1 ? anonymous : []);
     chosen.forEach(a => { add(a.description); if (a.articleBody) add(String(a.articleBody).slice(0, BODY_MAX)); });
+    info.genre = pageGenre(doc, chosen);
 
     // 2) Sidens beskrivelse – kun når siden bekræftet er artiklen
     if (canonical) add(doc.querySelector('meta[property="og:description"]')?.content);
@@ -1159,7 +1161,70 @@
     return out.join("\n");
   }
 
-  async function getContext(url, headline = "") {
+  // ---------------------------------------------------------------------
+  // Meningsindlæg og ledere: AI'en får at vide, at overskriften er skribentens (eller avisens) egen holdning,
+  // så et krav i overskriften (»… – så skriv det ind i loven«) ikke lægges i munden på den, der omtales.
+  // Genkendes på adressen eller artiklens egne data. Genre: { kind: "opinion"|"leader"|null, by: forfatterne }
+  // ---------------------------------------------------------------------
+  const JFM_HOSTS = (UNBAIT_SITES.find(x => x.id === "jfm")?.matches || []).map(m => m.replace(/^\*:\/\/\*\.|\/\*$/g, ""));
+  const isJfmHost = (h) => JFM_HOSTS.some(d => h === d || h.endsWith("." + d));
+  // [værtsnavn, sti for meningsindlæg, sti for ledere]
+  const OPINION_URLS = [
+    [hostRe("bt.dk"), /^\/debat\//, /^\/debat\/bt-mener/],
+    [hostRe("ekstrabladet.dk"), /^\/nyheder\/lederen\//, /^\/nyheder\/lederen\//],
+    [H_POL, /^\/debat\/(ledere|kroniken|klummer|debatindlaeg|samtaler)\//i, /^\/debat\/ledere\//i],
+    [H_BER, /^\/(synspunkter|kronikker|ledere|kommentarer)\//, /^\/ledere\//],
+    [H_JP, /^\/debat\/(leder|breve|kronik|kommentar)\//, /^\/debat\/leder\//]
+  ];
+  function urlGenre(url) {
+    try {
+      const u = new URL(url, location.href), h = u.hostname.replace(/^www\./, "");
+      if (isJfmHost(h)) return /^\/(debat|debatgl)\//.test(u.pathname) ? { kind: "opinion" } : null;
+      const r = OPINION_URLS.find(([hr, op]) => hr.test(h) && op.test(u.pathname));
+      return r ? { kind: r[2].test(u.pathname) ? "leader" : "opinion" } : null;
+    } catch { return null; }
+  }
+  const OPINION_SECTION = /^(opinion|debat|debatindlæg|kommentar|kommentarer|kronik|kronikker|klumme|klummer|synspunkter|læserbrev|læserbreve)$/i;
+  const LEADER_SECTION = /^(leder|ledere|lederen)$/i;
+  // Artiklens egne data: JSON-LD-typen OpinionNewsArticle, sektionen (Berlingske, JP), JFM's emner (»leder«)
+  // og Y.dk's mærke »opinion« over overskriften. Forfatterne fra JSON-LD eller meta-felterne, uden e-mailadresser.
+  function pageGenre(doc, chosen) {
+    const metas = (sel) => [...doc.querySelectorAll(sel)].map(m => (m.content || "").trim()).filter(Boolean);
+    const section = metas('meta[property="article:section"]')[0] || "";
+    let terms = "";
+    try { terms = JSON.parse(doc.querySelector(".article-paywall")?.dataset.zephrCustomData || "{}").terms || ""; } catch {}
+    const h1 = doc.querySelector("h1");
+    let yOpinion = false;
+    for (let n = h1?.parentElement, i = 0; n && i < 3 && YDK; n = n.parentElement, i++)
+      if ([...n.querySelectorAll("span")].some(s => s.textContent.trim().toLowerCase() === "opinion")) { yOpinion = true; break; }
+    const typed = chosen.some(a => [].concat(a["@type"] || []).some(t => /^OpinionNewsArticle$/i.test(t)));
+    const leader = LEADER_SECTION.test(section) || /(^|,)leder(,|$)/.test(terms);
+    const opinion = typed || yOpinion || OPINION_SECTION.test(section);
+    const names = chosen.flatMap(a => [].concat(a.author || [])).map(x => typeof x === "string" ? x : x?.name || "");
+    const by = (names.some(Boolean) ? names : [...metas('meta[property="article:author"]'), ...metas('meta[name="author"]')])
+      .map(x => String(x).replace(/\S+@\S+/g, "").replace(/\s+/g, " ").trim()).filter(Boolean);
+    // Forfatterne gemmes også, når kun adressen viser, at det er et meningsindlæg (fx B.T.)
+    return { kind: leader ? "leader" : opinion ? "opinion" : null, by: [...new Set(by)].join(" og ").slice(0, 200) };
+  }
+  // Siger artiklen eller adressen leder, er det en leder (Berlingskes ledere har sektionen »Opinion«);
+  // forfatterne står kun i artiklen
+  function mergeGenre(page, url) {
+    const kinds = [page?.kind, url?.kind];
+    const kind = kinds.includes("leader") ? "leader" : kinds.includes("opinion") ? "opinion" : null;
+    return kind ? { kind, by: page?.by || "" } : null;
+  }
+  // Linjen til AI'en (tom, når artiklen ikke er et meningsindlæg)
+  function genreLine(g) {
+    if (!g) return "";
+    // Instruktionen står her og ikke i prompten, så den kun koster tokens ved meningsindlæg og ledere (bevidst valg).
+    // »Leder« nævnes ikke som eksempel ved meningsindlæg: små modeller kopierer eksempler bogstaveligt
+    if (g.kind === "leader") return "Leder: avisens egen holdning. Skriv avisens hovedpåstand som avisens holdning.";
+    return (g.by ? "Meningsindlæg af " + g.by + "." : "Meningsindlæg.") + " Overskriften er skribentens holdning eller krav." +
+      " Skriv skribentens hovedpåstand, og tilskriv den skribenten eller dennes organisation." +
+      " Læg aldrig skribentens krav i munden på den, der omtales.";
+  }
+
+  async function getContext(url, headline = "", info = {}) {
     if (!url) return "";
     const pod = podcastContext(url);
     if (pod !== null) return pod;
@@ -1187,7 +1252,7 @@
         html = r?.html || ""; finalUrl = r?.finalUrl || "";
       }
       if (!html) return "";
-      return tv2Entry ? tv2EntryPost(html, url) : tv2Live ? tv2LivePost(html, url, headline) : await extractExcerpt(html, url, finalUrl, headline);
+      return tv2Entry ? tv2EntryPost(html, url) : tv2Live ? tv2LivePost(html, url, headline) : await extractExcerpt(html, url, finalUrl, headline, info);
     } catch { return ""; }
   }
 
@@ -1359,14 +1424,16 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   // Artiklens uddrag (højst 8 sekunder); huskes til »Skjul indhold« (egne ord tjekkes også i uddraget) – men kun,
   // hvis opgaven stadig gælder (valid): et uddrag fra den forrige artikel må ikke skjule den nye
   async function fetchContext(el, c, valid = () => true) {
-    const context = await withTimeout(getContext(c.url, c.origText), CONTEXT_TIMEOUT_MS, "");
+    const info = {};
+    const context = await withTimeout(getContext(c.url, c.origText, info), CONTEXT_TIMEOUT_MS, "");
+    if (valid()) c.genre = genreLine(mergeGenre(info.genre, urlGenre(c.url)));
     if (context && valid()) excerptText.set(el, context.toLowerCase());
     return context;
   }
   // Beder baggrunden om en omskrivning (højst 90 sekunder). Baggrunden afgør, om adressens tekst bruges
   function requestRewrite(c, context, jobId, force = false) {
     return withTimeout(chrome.runtime.sendMessage({ action: "rewrite", ...(force ? { force: true } : {}), text: c.origText, article: c.url, context,
-      label: c.label, urlText: urlText(c.url), jobId }), REWRITE_TIMEOUT_MS, { timeout: true });
+      label: c.label, genre: c.genre || "", urlText: urlText(c.url), jobId }), REWRITE_TIMEOUT_MS, { timeout: true });
   }
 
   function applyResult(job, res) {
