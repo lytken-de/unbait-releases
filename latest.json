@@ -1,5 +1,5 @@
 {
-  "version": "2.13",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.13-chrome.zip",
-  "notes": "Nyt: meningsindlæg og ledere genkendes (B.T., Ekstra Bladet, Politiken, Berlingske, Jyllands-Posten, JFM-medierne og Y.dk). AI'en får at vide, at overskriften er skribentens eller avisens egen holdning, og hvem der har skrevet den, så skribentens krav ikke bliver lagt i munden på den, der omtales."
+  "version": "2.14",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.14-chrome.zip",
+  "notes": "Nyt: resume af artiklen ved AI-ikonet. Hold musen stille på ikonet i et sekund, eller vælg »Vis resume« i ikonets menu. Under »Resume« i indstillingerne vælger du mellem artiklens egne første linjer (standard), et AI-resume sammen med overskriften eller et AI-resume, når du beder om det, eller slår det fra. I Forbrug tælles resumeerne for sig, så »Omskrivninger pr. USD« kun gælder omskrivningerne."
 }

@@ -712,14 +712,14 @@
       img.src = ICON_OFF; btn.style.setProperty("opacity", ".45", "important");
       btn.setAttribute("aria-pressed", "false"); btn.setAttribute("aria-haspopup", "menu");
       const label = "unbAIt DK: originalen beholdes";
-      btn.title = label; btn.setAttribute("aria-label", label);
+      setToggleTitle(btn, label); btn.setAttribute("aria-label", label);
       return;
     }
     btn.style.removeProperty("opacity"); btn.setAttribute("aria-haspopup", "menu");
     img.src = showing === "ai" ? ICON_ON : ICON_OFF;
     btn.setAttribute("aria-pressed", showing === "ai" ? "true" : "false");
     const label = showing === "ai" ? "unbAIt DK: vis original overskrift" : "unbAIt DK: vis omskrevet overskrift";
-    btn.title = label;
+    setToggleTitle(btn, label);
     btn.setAttribute("aria-label", label);
   }
 
@@ -768,7 +768,12 @@
     });
     // Højreklik på ikonet åbner unbAIt DK's lille menu (Prøv igen / Behold originalen / Omskriv alligevel)
     btn.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); openCardMenu(el, btn); });
-    btn.addEventListener("mousedown", (e) => { if (e.button === 2) e.stopPropagation(); });
+    btn.addEventListener("mousedown", (e) => { hideTip(); if (e.button === 2) e.stopPropagation(); });
+    // »Uddrag fra artiklen«: boksen ved musen eller tastaturets fokus
+    btn.addEventListener("mouseenter", () => scheduleTip(el, btn));
+    btn.addEventListener("focus", () => scheduleTip(el, btn));
+    btn.addEventListener("mouseleave", hideTip);
+    btn.addEventListener("blur", hideTip);
     placeToggle(cards.get(el), el, btn);
     coverCheck.observe(btn);
   }
@@ -816,6 +821,9 @@
   // Uddragets størrelse: højst EXCERPT_MAX tegn i alt; brødteksten fra strukturerede data højst BODY_MAX; er der allerede
   // ENOUGH tegn fra beskrivelserne, hentes ingen brødtekst
   const EXCERPT_MAX = 1500, BODY_MAX = 1200, ENOUGH = 600;
+  const EXCERPT_LIM = { max: EXCERPT_MAX, body: BODY_MAX, enough: ENOUGH };
+  // Til et AI-resume i eget kald: brødteksten hentes altid, op til SUMMARY_SOURCE_MAX tegn (shared.js)
+  const SUMMARY_LIM = { max: SUMMARY_SOURCE_MAX, body: SUMMARY_SOURCE_MAX, enough: SUMMARY_SOURCE_MAX };
   // Artikel-uddrag: kun tekst, der med rimelig sikkerhed tilhører
   // den aktuelle artikel. Kan det ikke afgøres, bruges intet uddrag.
   // ---------------------------------------------------------------------
@@ -858,7 +866,8 @@
   // finalUrl: adressen, serveren omdirigerede til (fx B.T.: …/fyrer-123 -> …/nu-er-det-besluttet-fyrer-123)
   // headline: kortets overskrift (artiklens titel sendes kun med, hvis den siger mere end den)
   // info: fyldes med artiklens type (meningsindlæg/leder og forfattere), se pageGenre
-  async function extractExcerpt(html, articleUrl, finalUrl = "", headline = "", info = {}) {
+  // lim: uddragets størrelse (EXCERPT_LIM, eller SUMMARY_LIM til et resume)
+  async function extractExcerpt(html, articleUrl, finalUrl = "", headline = "", info = {}, lim = EXCERPT_LIM) {
     const doc = new DOMParser().parseFromString(html, "text/html");
     // Siden skal være den artikel, vi bad om (ikke fx en login- eller forside efter omdirigering)
     const canonLink = doc.querySelector("link[rel='canonical']")?.href;
@@ -917,7 +926,7 @@
     const anonymous = articles.filter(a => !idOf(a));
     const chosen = matching.length ? matching
       : (canonical && articles.length === 1 && anonymous.length === 1 ? anonymous : []);
-    chosen.forEach(a => { add(a.description); if (a.articleBody) add(String(a.articleBody).slice(0, BODY_MAX)); });
+    chosen.forEach(a => { add(a.description); if (a.articleBody) add(String(a.articleBody).slice(0, lim.body)); });
     info.genre = pageGenre(doc, chosen);
 
     // 2) Sidens beskrivelse – kun når siden bekræftet er artiklen
@@ -926,17 +935,17 @@
     if (canonical) add(doc.querySelector('meta[name="description"]')?.content);
 
     // 3) Brødtekst fra artikelens egen tekstblok – ikke relaterede bokse
-    if (parts.join(" ").length < ENOUGH) {
+    if (parts.join(" ").length < lim.enough) {
       // JFM: teksten ligger ikke i sideskallen; den hentes separat (betalingsmuren respekteres i jfmAsyncBody)
       if (SITE === "jfm") {
         const jfm = await jfmAsyncBody(doc, articleUrl);
-        for (const p of jfm.split("\n")) { if (parts.join(" ").length < EXCERPT_MAX) add(p); }
+        for (const p of jfm.split("\n")) { if (parts.join(" ").length < lim.max) add(p); }
       }
       let body = null;
       for (const sel of BODY_SELECTORS[SITE] || GENERIC_BODY) { body = doc.querySelector(sel); if (body) break; }
       body?.querySelectorAll("p").forEach(p => {
         if (p.closest(NOT_BODY)) return;
-        if (parts.join(" ").length < EXCERPT_MAX) add(p.textContent);
+        if (parts.join(" ").length < lim.max) add(p.textContent);
       });
     }
     // Intet uddrag (fx en videoartikel): artiklens egen titel, når den siger mere end kortets overskrift (fx et citat)
@@ -946,7 +955,7 @@
       const want = headlineKey(headline);
       if (title && want && !want.includes(headlineKey(title))) return "Artiklens titel: " + title.slice(0, EXCERPT_MAX);
     }
-    return parts.join("\n").slice(0, EXCERPT_MAX);
+    return parts.join("\n").slice(0, lim.max);
   }
 
   // Forsidens egne beskrivelser = mediets generelle tekst ("Danmarks største nyhedssite …")
@@ -1224,7 +1233,7 @@
       " Læg aldrig skribentens krav i munden på den, der omtales.";
   }
 
-  async function getContext(url, headline = "", info = {}) {
+  async function getContext(url, headline = "", info = {}, lim = EXCERPT_LIM) {
     if (!url) return "";
     const pod = podcastContext(url);
     if (pod !== null) return pod;
@@ -1252,7 +1261,7 @@
         html = r?.html || ""; finalUrl = r?.finalUrl || "";
       }
       if (!html) return "";
-      return tv2Entry ? tv2EntryPost(html, url) : tv2Live ? tv2LivePost(html, url, headline) : await extractExcerpt(html, url, finalUrl, headline, info);
+      return tv2Entry ? tv2EntryPost(html, url) : tv2Live ? tv2LivePost(html, url, headline) : await extractExcerpt(html, url, finalUrl, headline, info, lim);
     } catch { return ""; }
   }
 
@@ -1327,6 +1336,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     if (!c) return;
     const items = c.kept ? [["again", "Omskriv alligevel", "Ny omskrivning af artiklen"]]
       : [["retry", "Prøv igen", "Ny omskrivning – nyt AI-kald"], ["keep", "Behold originalen", "Omskriv ikke denne artikel igen"]];
+    if (summaryMode !== "off") items.unshift(["summary", "Vis resume", summaryMode === "excerpt" ? "Uddrag fra artiklen" : "AI-resume af artiklen"]);
     menuHost = document.createElement("unbait-menu");
     const root = menuHost.attachShadow({ mode: "open" });
     const st = document.createElement("style"); st.textContent = MENU_CSS;
@@ -1334,7 +1344,11 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     for (const [a, t, sub] of items) {
       const b = document.createElement("button"); b.type = "button"; b.setAttribute("role", "menuitem"); b.dataset.a = a;
       b.append(t); const sm = document.createElement("small"); sm.textContent = sub; b.append(sm);
-      b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); closeCardMenu(); cardAction(a, el); btn.focus({ preventScroll: true }); });
+      b.addEventListener("click", (e) => {
+        e.preventDefault(); e.stopPropagation(); closeCardMenu();
+        if (a === "summary") { openSummary(el, btn); return; }   // modal-vinduet tager fokus
+        cardAction(a, el); btn.focus({ preventScroll: true });
+      });
       m.append(b);
     }
     m.addEventListener("keydown", (e) => {
@@ -1352,9 +1366,164 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     m.querySelector("button")?.focus({ preventScroll: true });
   }
   addEventListener("pointerdown", (e) => { if (menuHost && !e.composedPath().includes(menuHost)) closeCardMenu(); }, true);
-  addEventListener("scroll", () => closeCardMenu(), true);
-  addEventListener("resize", () => closeCardMenu());
+  addEventListener("scroll", () => { closeCardMenu(); hideTip(); }, true);
+  addEventListener("resize", () => { closeCardMenu(); hideTip(); });
   addEventListener("keydown", (e) => { if (menuHost && e.key === "Escape") closeCardMenu(); }, true);
+
+  // ---------------------------------------------------------------------
+  // Resume: når musen har hvilet på AI-ikonet i et sekund (eller ikonet har fokus), vises uddraget eller AI-resumeet
+  // i en boks. »Vis resume« i ikonets menu åbner modal-vinduet med det samme. AI-resumeet kommer fra samme kald som
+  // overskriften eller fra et eget kald (når det mangler). Begge ligger i en shadow root, så siden ikke påvirker dem
+  // ---------------------------------------------------------------------
+  let summaryMode = "excerpt";
+  async function loadSummaryMode() {
+    try { summaryMode = summaryModeOf((await chrome.storage.sync.get({ summaryMode: "excerpt" })).summaryMode); }
+    catch {}
+  }
+  // Boksen erstatter Chromes egen tekst ved ikonet (aria-label bliver stående)
+  function setToggleTitle(btn, label) { btn.title = summaryMode === "off" ? label : ""; }
+  function applySummaryMode() {
+    hideTip(); closeSummary();
+    document.querySelectorAll(".unbait-toggle").forEach(b => setToggleTitle(b, b.getAttribute("aria-label") || ""));
+  }
+
+  const POP_CSS = `:host{all:initial}
+.box{position:fixed;z-index:2147483647;background:#0F1116;border:1px solid rgba(255,255,255,.12);box-shadow:0 8px 24px rgba(0,0,0,.35);font:13.5px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#E6E9EF;text-align:left;box-sizing:border-box}
+.tip{width:320px;max-width:calc(100vw - 16px);padding:12px 14px;border-radius:12px;pointer-events:none}
+.k{font-size:12px;font-weight:600;color:#8A93A3}.tip p{margin:6px 0 0}.tip .load{min-height:0}
+.tip .note{margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)}.note{font-size:11.5px;color:#E6E9EF;opacity:.6}
+.veil{position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box}
+.dlg{position:relative;width:440px;max-width:100%;max-height:calc(100vh - 32px);overflow:auto;padding:16px 18px;border-radius:16px;font-size:14px;line-height:1.5;box-shadow:0 20px 50px rgba(0,0,0,.45)}
+.mh{display:flex;align-items:center;justify-content:space-between;gap:12px}.mt{font-weight:700;font-size:15px;margin:0}
+.mx{width:28px;height:28px;flex:none;border-radius:50%;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05);color:#C6CAD1;font:16px/1 system-ui,sans-serif;cursor:pointer;padding:0}
+.mx:hover,.mx:focus-visible{background:rgba(255,255,255,.12);outline:none}
+.mo{font-size:12.5px;color:#8A93A3;margin-top:6px;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,.08)}
+.body{margin:12px 0 14px;white-space:pre-line}.load{color:#8A93A3;display:flex;align-items:center;gap:8px;min-height:60px}
+.spin{width:12px;height:12px;flex:none;border-radius:50%;border:2px solid #3A3F4A;border-top-color:#7DB0FF;animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+.mf{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px;color:#8A93A3;border-top:1px solid rgba(255,255,255,.08);padding-top:10px}
+.mf a{color:#7DB0FF;text-decoration:none;white-space:nowrap}.mf a:hover,.mf a:focus-visible{text-decoration:underline;outline:none}`;
+  const AI_NOTE = "AI-tekst kan indeholde fejl — tjek den fulde artikel";
+  const NO_SOURCE = "Der er ingen tekst fra artiklen at lave et resume af.";
+  const TIP_DELAY = 1000;   // musen skal hvile på ikonet så længe; ved C koster boksen et AI-kald første gang
+  const TIP_MAX = 320;   // boksen viser højst så mange tegn af uddraget (hele står i modal-vinduet)
+  const NO_EXCERPT = "Der er intet uddrag fra artiklen.";
+  function popHost(tag) {
+    const host = document.createElement(tag), root = host.attachShadow({ mode: "open" });
+    const st = document.createElement("style"); st.textContent = POP_CSS;
+    root.append(st);
+    // Klik og taster i boksen må ikke nå siden (fx kortets link)
+    for (const ev of ["click", "mousedown", "pointerdown", "contextmenu", "keydown"]) host.addEventListener(ev, (e) => e.stopPropagation());
+    return { host, root };
+  }
+  const elm = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+
+  // Uddraget: det, der blev hentet til overskriften; er overskriften taget fra cachen, hentes det nu (uden AI-kald)
+  function excerptOf(c) {
+    if (c.excerpt !== undefined) return Promise.resolve(c.excerpt);
+    if (!c.excerptP) c.excerptP = cardContext(c)
+      .then(t => { c.excerpt = t || ""; return c.excerpt; }).finally(() => { c.excerptP = null; });
+    return c.excerptP;
+  }
+
+  let tipHost = null, tipTimer = null, tipFor = null;
+  function hideTip() { clearTimeout(tipTimer); tipTimer = null; tipFor = null; tipHost?.remove(); tipHost = null; }
+  function scheduleTip(el, btn) {
+    if (summaryMode === "off" || menuHost || summaryHost) return;
+    clearTimeout(tipTimer);
+    tipTimer = setTimeout(() => showTip(el, btn), TIP_DELAY);
+  }
+  function showTip(el, btn) {
+    const c = cards.get(el);
+    if (!c || !btn.isConnected || !enabled) return;
+    hideTip();
+    tipFor = btn;
+    const { host, root } = popHost("unbait-tip");
+    const ai = summaryMode !== "excerpt";
+    const box = elm("div", "box tip"), p = elm("p", "load");
+    p.append(elm("span", "spin"), ai ? "Henter resume …" : "Henter uddrag …");
+    box.setAttribute("role", "tooltip");
+    box.append(elm("div", "k", ai ? "AI-resume" : "Uddrag fra artiklen"), p);
+    if (ai) box.append(elm("div", "note", AI_NOTE));
+    root.append(box);
+    tipHost = host;
+    selfWrite(() => document.documentElement.appendChild(host));
+    const place = () => {
+      const r = btn.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
+      box.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + "px";
+      box.style.top = (r.bottom + 6 + h > innerHeight - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6) + "px";
+    };
+    place();
+    // Flyttes musen, før svaret er der, lukker boksen; et AI-kald, der er i gang, bliver færdigt og gemmes
+    const show = (text) => { if (tipFor !== btn) return; p.className = ""; p.textContent = text; place(); };
+    if (ai) { summaryOf(el, c).then(r => show(summaryText(r))).catch(e => show(summaryText({ error: e.message || e }))); return; }
+    excerptOf(c).then(t => {
+      const one = (t || "").replace(/\s+/g, " ");
+      show(!one ? NO_EXCERPT : one.length > TIP_MAX ? one.slice(0, TIP_MAX).replace(/\s+\S*$/, "") + " …" : one);
+    });
+  }
+  const summaryText = (r) => r.summary || (r.none ? NO_SOURCE : "Resumeet kunne ikke laves: " + String(r.error || "ukendt fejl").slice(0, 120));
+
+  let summaryHost = null, summaryReturn = null;
+  function closeSummary() {
+    if (!summaryHost) return;
+    summaryHost.remove(); summaryHost = null;
+    summaryReturn?.isConnected && summaryReturn.focus({ preventScroll: true });
+    summaryReturn = null;
+  }
+  // AI-resumeet: fra samme kald som overskriften (c.summary), ellers et eget kald med op til 5.000 tegn af artiklen
+  // Boksen og modal-vinduet deler samme forespørgsel (c.summaryP)
+  function summaryOf(el, c) {
+    if (c.summary) return Promise.resolve({ summary: c.summary });
+    if (!c.summaryP) c.summaryP = requestSummary(el, c).finally(() => { c.summaryP = null; });
+    return c.summaryP;
+  }
+  async function requestSummary(el, c) {
+    const info = {};
+    const src = await cardContext(c, info, SUMMARY_LIM);
+    if (!src || src.startsWith("Artiklens titel:")) return { none: true };
+    const genre = c.genre || genreLine(mergeGenre(info.genre, urlGenre(c.url)));
+    const res = await withTimeout(chrome.runtime.sendMessage({ action: "summarize", article: c.url, text: c.origText, context: src, genre }),
+      REWRITE_TIMEOUT_MS, { error: "AI svarede ikke i tide" });
+    if (res?.summary) for (const x of [el, ...sameStory(el)]) { const o = cards.get(x); if (o) o.summary = res.summary; }
+    return res || { error: "intet svar" };
+  }
+  function openSummary(el, btn) {
+    const c = cards.get(el);
+    if (!c || summaryMode === "off") return;
+    hideTip(); closeSummary();
+    const ai = summaryMode !== "excerpt";
+    const { host, root } = popHost("unbait-summary");
+    const veil = elm("div", "veil"), dlg = elm("div", "box dlg");
+    dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true");
+    const title = elm("h2", "mt", ai ? "AI-resume" : "Uddrag fra artiklen"); title.id = "t";
+    dlg.setAttribute("aria-labelledby", "t");
+    const x = elm("button", "mx", "×"); x.type = "button"; x.setAttribute("aria-label", "Luk"); x.title = "Luk (Esc)";
+    const mh = elm("div", "mh"); mh.append(title, x);
+    const orig = elm("div", "mo", (c.rewritten ? "Original: " : "") + c.origText);
+    const body = elm("div", "body load"); body.append(elm("span", "spin"), ai ? "Henter resume …" : "Henter uddrag …");
+    const mf = elm("div", "mf"), note = elm("span", ai ? "note" : "", ai ? AI_NOTE : "Artiklens egen tekst");
+    mf.append(note);
+    if (c.url) { const a = elm("a", "", "Åbn artiklen ›"); a.href = c.url; mf.append(a); }
+    dlg.append(mh, orig, body, mf);
+    veil.append(dlg); root.append(veil);
+    x.addEventListener("click", closeSummary);
+    veil.addEventListener("click", (e) => { if (e.target === veil) closeSummary(); });
+    veil.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); closeSummary(); return; }
+      if (e.key !== "Tab") return;
+      // Fokus bliver i vinduet
+      const f = [...dlg.querySelectorAll("button, a[href]")], i = f.indexOf(root.activeElement);
+      e.preventDefault(); f[(i + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
+    });
+    summaryHost = host; summaryReturn = btn;
+    selfWrite(() => document.documentElement.appendChild(host));
+    x.focus({ preventScroll: true });
+    const show = (text, cls = "body") => { if (summaryHost !== host) return; body.className = cls; body.replaceChildren(text); };
+    if (!ai) { excerptOf(c).then(t => show(t || NO_EXCERPT)); return; }
+    summaryOf(el, c).then(r => show(summaryText(r))).catch(e => show(summaryText({ error: e.message || e })));
+  }
+  addEventListener("keydown", (e) => { if (e.key === "Escape") { hideTip(); if (summaryHost) closeSummary(); } }, true);
 
   // Alle kort på siden med samme historie (samme artikel og samme originale overskrift)
   function sameStory(el) {
@@ -1407,7 +1576,10 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     flushPending();
     if (!enabled) return;
     if (res && res.rewritten) {
-      for (const x of group) if (cards.get(x)?.origText === c.origText && x.isConnected) showRewrite(x, res.rewritten);
+      for (const x of group) if (cards.get(x)?.origText === c.origText && x.isConnected) {
+        if (res.summary) cards.get(x).summary = res.summary;
+        showRewrite(x, res.rewritten);
+      }
       updateStatus(); return;
     }
     // Ingen godkendt omskrivning: den gamle bliver stående (»Prøv igen«); var originalen beholdt, er den ikke længere
@@ -1423,10 +1595,12 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   // Fælles for den almindelige omskrivning og »Prøv igen«/»Omskriv alligevel«
   // Artiklens uddrag (højst 8 sekunder); huskes til »Skjul indhold« (egne ord tjekkes også i uddraget) – men kun,
   // hvis opgaven stadig gælder (valid): et uddrag fra den forrige artikel må ikke skjule den nye
+  // Kortets artikel og uddrag (højst CONTEXT_TIMEOUT_MS); "" ved fejl eller timeout
+  const cardContext = (c, info = {}, lim = EXCERPT_LIM) => withTimeout(getContext(c.url, c.origText, info, lim), CONTEXT_TIMEOUT_MS, "");
   async function fetchContext(el, c, valid = () => true) {
     const info = {};
-    const context = await withTimeout(getContext(c.url, c.origText, info), CONTEXT_TIMEOUT_MS, "");
-    if (valid()) c.genre = genreLine(mergeGenre(info.genre, urlGenre(c.url)));
+    const context = await cardContext(c, info);
+    if (valid()) { c.genre = genreLine(mergeGenre(info.genre, urlGenre(c.url))); c.excerpt = context || ""; }
     if (context && valid()) excerptText.set(el, context.toLowerCase());
     return context;
   }
@@ -1450,6 +1624,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     }
     if (res.cancelled) { delete el.dataset.unbait; return; }   // Annulleret før kaldet startede
     if (res.kept) { markKept(el); return; }   // »Behold originalen«
+    if (res.summary) c.summary = res.summary;   // AI-resume fra samme kald som overskriften
     if (res.skip) {
       // En gammel omskrivning (fra cachen) blev vist, men genkontrollen af artiklen gav ingen
       // godkendt omskrivning: originalen sættes tilbage, og AI-ikonet fjernes – også hvis brugeren viste originalen
@@ -1778,6 +1953,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     // Også modelskift hos OpenAI og OpenRouter (Gemini skifter udbyder med modellen)
     // Også puljen og nøglerne (»+ flere« efter modelnavnet)
     if (area === "sync" && (changes.provider || changes.openaiModel || changes.openrouterModel || changes.groqModel || changes.ollamaModel || changes.customModels || changes.pool)) refreshAiName();
+    if (area === "sync" && changes.summaryMode) { summaryMode = summaryModeOf(changes.summaryMode.newValue); applySummaryMode(); }
     if (area === "sync" && Object.keys(HIDE_DEFAULTS).some(k => changes[k])) {
       // Nye skjul-indstillinger gælder med det samme
       loadHideCfg().then(() => { if (!enabled) return; unhideAll(); scan(); updateStatus(); });
@@ -1815,7 +1991,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     const here = siteOn && !pathOff;
     reportIcon();
     if (globalOn && here && !pausedHere) { if (!enabled) turnOn(); return; }
-    closeCardMenu();
+    closeCardMenu(); hideTip(); closeSummary();
     if (enabled) turnOff();
     if (!here) removeStatus();
     else showStatus(globalOn && pausedHere ? `Pauset på ${PAUSE.name}` : "Slukket");
@@ -1832,6 +2008,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   }
   window.addEventListener("popstate", checkPath);
 
+  loadSummaryMode();
   chrome.runtime.sendMessage({ action: "getEnabled" }, (res) => {
     if (chrome.runtime.lastError) return;
     aiName = res?.model || "";
