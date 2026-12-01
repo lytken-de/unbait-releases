@@ -239,6 +239,13 @@ function modelHealthState(health, p, model, now = Date.now()) {
 // Skjul indhold: standardværdierne i storage.sync
 const HIDE_DEFAULTS = { hideCats: [], hidePlus: false, hideAds: false, hideAdsAvisen: false, hideAdsAller: false, skipReelAds: false, hideGames: false, hideWords: "", hideMode: "remove" };
 
+// Resume ved AI-ikonet (sync summaryMode): fra, artiklens uddrag (standard), AI-resume i samme kald som overskriften,
+// eller AI-resume i et eget kald, når brugeren beder om det. Ukendte værdier giver standardvalget
+const SUMMARY_MODES = ["off", "excerpt", "inline", "demand"];
+const summaryModeOf = (v) => SUMMARY_MODES.includes(v) ? v : "excerpt";
+// Artiklens tekst til et resume i eget kald: højst så mange tegn
+const SUMMARY_SOURCE_MAX = 5000;
+
 // ---- Tidsgrænser, der hænger sammen på tværs af filerne ----
 // Baggrunden: ét AI-kald højst AI_TIMEOUT_MS; køen prøver op til 4 gange ved netværksfejl/429/5xx (2, 4, 6 s pause).
 // Fanen venter REWRITE_TIMEOUT_MS på svaret og stiller opgaven i kø igen op til to gange (RETRY_WAIT_MS imellem).

@@ -250,6 +250,9 @@
     label.chk { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 11px; background: var(--ctl); border: 1px solid var(--tile-line); cursor: pointer; font-size: 13px; }
     label.chk:hover { border-color: var(--ctl-line); }
     label.chk:has(input:checked) { border-color: var(--accent-line); background: var(--accent-bg); }
+    label.chk.two { align-items: flex-start; } label.chk.two input { margin-top: 2px; }
+    label.chk.two b { font-weight: 600; } label.chk.two small { display: block; color: var(--muted); font-size: 12px; margin-top: 3px; line-height: 1.45; }
+    .std { font-size: 11px; color: var(--pill-b-ink); background: var(--pill-b); border: 1px solid var(--pill-b-line); border-radius: 99px; padding: 1px 7px; margin-left: 4px; font-weight: 500; }
 
     .pool { display: flex; flex-direction: column; gap: 6px; }
     .pool-row { display: flex; align-items: center; gap: 6px; padding: 3px 12px 3px 4px; border-radius: 11px; background: var(--ctl); border: 1px solid var(--tile-line); position: relative; }
@@ -477,6 +480,12 @@
       <span class="sum" id="sumHide"></span>
       <span class="go" aria-hidden="true">›</span>
     </button>
+    <button class="row" type="button" data-open="summary" id="rowSummary">
+      <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"/></svg></span>
+      <span class="t"><b>Resume</b><span>Hvad artiklen handler om</span></span>
+      <span class="sum" id="sumSummary"></span>
+      <span class="go" aria-hidden="true">›</span>
+    </button>
     <button class="row" type="button" data-open="stats" id="rowStats">
       <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-7M12 20V5M19 20v-10"/></svg></span>
       <span class="t"><b>Forbrug</b><span></span></span>
@@ -684,6 +693,20 @@
     <div class="df"><span>Emnerne genkendes ud fra adressen. Skjulte historier sendes ikke til AI'en.</span></div>
   </section>
 
+  <section class="panel" id="pnl-summary" hidden>
+    <div class="db">
+      <div class="tile"><div class="grpt"><span>Vis resume</span></div>
+        <div class="opts" id="summaryModes" role="radiogroup" aria-label="Vis resume" style="margin-top:10px">
+          <label class="chk two"><input type="radio" name="summaryMode" value="off"><span><b>Fra</b><small>Ingen hover-boks og intet »Vis resume« i ikonets menu.</small></span></label>
+          <label class="chk two"><input type="radio" name="summaryMode" value="excerpt"><span><b>Uddrag fra artiklen</b> <span class="std">standard</span><small>Artiklens egne første linjer – dem, der allerede hentes til overskriften. Vises, når du holder musen over AI-ikonet. Intet ekstra AI-kald.</small></span></label>
+          <label class="chk two"><input type="radio" name="summaryMode" value="inline"><span><b>AI-resume sammen med overskriften</b><small>AI'en skriver resumeet i samme kald som overskriften. Ingen ekstra kald, men hvert svar bliver længere og bruger flere tokens – også for artikler, du aldrig åbner resumeet til.</small></span></label>
+          <label class="chk two"><input type="radio" name="summaryMode" value="demand"><span><b>AI-resume, når du beder om det</b><small>Et nyt AI-kald første gang, du vælger »Vis resume«, med op til 5.000 tegn af artiklen. Resumeet huskes i 30 dage.</small></span></label>
+        </div>
+        <div class="hint">Betalte artikler: resumeet bygger kun på den tekst, du selv har adgang til. Uden abonnement er det typisk kun artiklens korte beskrivelse.</div>
+      </div>
+    </div>
+  </section>
+
   <section class="panel" id="pnl-stats" hidden>
     <div class="db">
       <div class="kpi" id="kpiStats"></div>
@@ -776,12 +799,21 @@
       <tr><td>Tokens ind / ud</td><td>Ind er det, der sendes (prompt, overskrift og artikeluddrag). Ud er modellens svar. Tokens ud er dyrere pr. stk., men der er langt færre af dem.</td></tr>
       <tr><td>Fra cache</td><td>Prompten er den samme i hvert kald. Nogle udbydere, bl.a. Anthropic, DeepSeek og Google, genkender den og afregner den del til ca. en tiendedel af normalprisen. Ikke alle udbydere gør det, og så betales fuld pris hver gang.</td></tr>
       <tr><td>Pris pr. mio. tokens</td><td>Udbydernes prisangivelse. »0,10 USD ind« betyder, at én million tokens ind koster 10 cent.</td></tr>
-      <tr><td>Omskrivninger pr. USD</td><td>Antal godkendte overskrifter pr. dollar (ca. 7 kr.). Jo højere tal, desto billigere.</td></tr>
+      <tr><td>Omskrivninger pr. USD</td><td>Antal godkendte overskrifter pr. dollar (ca. 7 kr.), kun fra kald uden resume. Jo højere tal, desto billigere. Se »Resume og forbruget« nedenfor.</td></tr>
+      <tr><td>Omskrivninger med resume pr. USD</td><td>Det samme for omskrivninger, hvor AI'en også har skrevet et resume i samme kald. Prisen for resumeet er med, så tallet er lavere.</td></tr>
       <tr><td>Svartid</td><td>Gennemsnitlig tid fra kald til svar.</td></tr>
       <tr><td>RPM / RPD / TPM</td><td>Grænserne på de gratis niveauer: kald pr. minut, kald pr. døgn og tokens pr. minut.</td></tr>
     </table>
     <p><b>DeepSeek har to priser:</b> på hverdage er prisen dobbelt kl. 02–05 og 07–11 (sommertid: kl. 03–06 og 08–12). Øvrig tid og i weekenden er den ofte billigere end Claude Haiku og GPT-6 Luna.</p>
     <p>Husk, at DeepSeek er et kinesisk firma, og det er dem, teksten sendes til.</p>
+    <p><b>Resume og forbruget.</b> Er »Resume« slået til, holder unbAIt DK resumeernes tokens ude af »Omskrivninger pr. USD«, så tallet ikke ser ud, som om omskrivningerne er blevet dyrere:</p>
+    <ul>
+      <li><b>Uddrag fra artiklen:</b> intet AI-kald. Tallene påvirkes ikke.</li>
+      <li><b>AI-resume sammen med overskriften:</b> resumeet skrives i samme kald som overskriften, og udbyderen opgør tokens for hele kaldet. Resumeets del kan derfor ikke skilles ud. Disse kald tælles i deres egen bunke og vises som <b>»Omskrivninger med resume pr. USD«</b> og <b>»Svartid med resume«</b>. De er aldrig med i »Omskrivninger pr. USD«. Hvert kald bruger ca. 150 tokens mere ud og lidt mere ind, så tallet er lavere, og svartiden længere.</li>
+      <li><b>AI-resume, når du beder om det:</b> hvert resume er et eget kald med op til 5.000 tegn af artiklen (ca. 1.500 tokens ind). Resumeerne tælles for sig under »Resumeer i eget kald« med deres pris og er ikke med i kald, godkendt-procent, svartid eller omskrivninger pr. USD.</li>
+      <li><b>Tokens ind og ud</b> er for alle kald, også resumeerne, for det er dem, du betaler for. Godkendt-procenten dækker alle omskrivninger, med og uden resume.</li>
+      <li>Skifter du valg, kommer kaldene i hver sin bunke, så tallene ikke blandes. Kald fra før denne version ligger i bunken uden resume. Tryk »Nulstil tæller« for at starte forfra.</li>
+    </ul>
     <p class="note"><b>Tommelfingerregel:</b> Hvor gratis modeller har lavere grænser, giver en billig betalt model som GPT-6 Luna eller Claude Haiku 5.5 ca. 10.000 omskrivninger pr 1 USD. En hel forside koster altså under 5 øre.</p>
     <p class="note"><b>Bemærk:</b> »Slet gemte omskrivninger« sletter unbAIt DK's egne gemte omskrivninger, ikke udbyderens cache.</p>
       </section>

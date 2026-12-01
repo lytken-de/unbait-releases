@@ -165,8 +165,9 @@ async function viaOffscreen(msg) {
 
 async function getSettings() {
   const s = await chrome.storage.sync.get({ provider: "openai", prompt: DEFAULT_PROMPT, enabled: true,
-    maxWordsFirst: MAX_WORDS_FIRST, maxWordsRetry: MAX_WORDS_RETRY, openrouterModel: "", openaiModel: "", groqModel: "", ollamaModel: "", customModels: {}, pool: [] });
+    maxWordsFirst: MAX_WORDS_FIRST, maxWordsRetry: MAX_WORDS_RETRY, openrouterModel: "", openaiModel: "", groqModel: "", ollamaModel: "", customModels: {}, pool: [], summaryMode: "excerpt" });
   const { apiKeys = {} } = await chrome.storage.local.get("apiKeys");
+  s.summaryMode = summaryModeOf(s.summaryMode);
   if (!isProvider(s.provider)) s.provider = "openai"; // ukendt udbyder (fx fra en ændret sikkerhedskopi) -> standardvalget
   s.prompt = s.prompt || DEFAULT_PROMPT;
   s.apiKey = apiKeys[s.provider] || "";
@@ -226,7 +227,7 @@ const TTL_OK = 30 * DAY, TTL_SKIP = 1 * DAY;
 const REVALIDATE_AFTER = 2 * 60 * 60 * 1000; // efter 2 timer tjekkes artiklen for ændringer
 const SKIP = "__unbait_skip__";
 
-// Poster: { v: tekst, t: tidspunkt, x: uddragets hash }
+// Poster: { v: tekst, t: tidspunkt, x: uddragets hash, s: resume (kun når AI'en skrev et i samme kald) }
 function isExpired(e, now = Date.now()) {
   if (!e || typeof e !== "object") return true;
   return now - (e.t || 0) > (e.v === SKIP ? TTL_SKIP : TTL_OK);
@@ -240,8 +241,8 @@ async function readCache(key) {
   return e;
 }
 
-async function writeCache(key, value, excerptHash) {
-  const entry = { v: value, t: Date.now(), x: excerptHash };
+async function writeCache(key, value, excerptHash, summary = "") {
+  const entry = { v: value, t: Date.now(), x: excerptHash, ...(summary ? { s: summary } : {}) };
   try {
     await chrome.storage.local.set({ [key]: entry });
   } catch (e) {
@@ -491,18 +492,37 @@ function recordUsage(provider, usage) {
     s.retries = (s.retries || 0) + (usage.retry ? 1 : 0);
     s.cost = (s.cost || 0) + costOf(provider, usage);
     s.ok = s.ok || 0;
+    // Resumeer holdes i egne bunker (også med i tallene ovenfor): »sum« = resume i eget kald, »inl« = omskrivning med
+    // resume i samme kald. Så kan »Omskrivninger pr. USD« regnes uden resumeernes tokens (options.js, statsSplit)
+    if (usage.kind === "summary" || usage.kind === "inline") {
+      const b = s[usage.kind === "summary" ? "sum" : "inl"] ||= { calls: 0, cost: 0, ms: 0, timed: 0, ok: 0 };
+      b.calls += 1; b.cost += costOf(provider, usage);
+      if (usage.ms > 0) { b.ms += usage.ms; b.timed += 1; }
+    }
     tokenStats[provider] = s;
     await chrome.storage.local.set({ tokenStats });
   }).catch(e => console.warn("Kunne ikke gemme forbrug:", e));
 }
 
-// En godkendt omskrivning fra AI'en (ikke fra UnbaitDK's cache)
-function recordApproved(provider) {
+// Et resume, AI'en skrev i samme kald som overskriften (tælles under »Resumeer«)
+function recordInlineSummary(provider) {
+  return withStatsLock(async () => {
+    const { tokenStats = {} } = await chrome.storage.local.get("tokenStats");
+    const b = tokenStats[provider]?.inl;
+    if (!b) return;
+    b.made = (b.made || 0) + 1;
+    await chrome.storage.local.set({ tokenStats });
+  }).catch(e => console.warn("Kunne ikke gemme forbrug:", e));
+}
+
+// En godkendt omskrivning fra AI'en (ikke fra UnbaitDK's cache). inline = svaret kom fra et kald med resume
+function recordApproved(provider, inline = false) {
   return withStatsLock(async () => {
     const { tokenStats = {} } = await chrome.storage.local.get("tokenStats");
     const s = tokenStats[provider];
     if (!s) return;
     s.ok = (s.ok || 0) + 1;
+    if (inline) (s.inl ||= { calls: 0, cost: 0, ms: 0, timed: 0, ok: 0 }).ok += 1;
     await chrome.storage.local.set({ tokenStats });
   }).catch(e => console.warn("Kunne ikke gemme forbrug:", e));
 }
@@ -586,7 +606,8 @@ const isGemini = (p) => p === "gemini" || p === "gemini_free";
 // urlText: teksten fra artiklens adresse – bruges, når der intet uddrag er, og
 // også, når uddraget er kort (under SHORT_EXCERPT tegn)
 // Beskeden til AI'en (for sig, så puljen kan skønne tokens, før modellen er valgt)
-function buildUserMsg(text, context, feedback, label, urlText, genre = "") {
+// summary: AI'en skal også skrive et resume (»AI-resume sammen med overskriften«); svaret deles af splitSummary
+function buildUserMsg(text, context, feedback, label, urlText, genre = "", summary = false) {
   // Meget korte overskrifter ("Stopper!") er også overskrifter – og har mest brug for uddraget
   const short = wordCount(text) <= 3;
   const note = short && context ? "\n\n(Overskriften er meget kort og fortæller ikke, hvad historien handler om. Brug uddraget til at skrive en overskrift, der gør det.)" : "";
@@ -594,7 +615,29 @@ function buildUserMsg(text, context, feedback, label, urlText, genre = "") {
   return "Overskrift: " + text + (label ? "\nMærkat på forsiden: " + label : "") + (genre ? "\n" + genre : "") + note + (context
       ? "\n\nUddrag af artiklen:\n" + context + (urlLine ? "\n\n" + urlLine : "")
       : "\n\n(Intet uddrag tilgængeligt)" + (urlLine ? "\n" + urlLine : "")) +
-    (feedback ? "\n\n" + feedback : "");
+    (feedback ? "\n\n" + feedback : "") + (summary ? "\n\n" + SUMMARY_INLINE : "");
+}
+
+// ---- Resume af artiklen ----
+// Instruktionen står i linjen til AI'en og ikke i prompten, så den kun koster tokens, når resumeet er slået til,
+// og også virker med en egen prompt
+const SUMMARY_INLINE = "Skriv også et resume af artiklen. Svar med overskriften alene på første linje. " +
+  "Skriv derefter på en ny linje »Resume:« efterfulgt af et neutralt resume på 3-5 sætninger (60-80 ord), kun ud fra uddraget.";
+// Systemprompten til et resume i eget kald (»AI-resume, når du beder om det«)
+const SUMMARY_PROMPT = "Du skriver korte, neutrale resumeer af danske nyhedsartikler. Skriv på dansk et resume på 3-5 sætninger " +
+  "(60-80 ord) af artiklens tekst. Brug kun oplysninger fra teksten, og gengiv holdninger som den, der har dem. " +
+  "Ingen overskrift, ingen punktopstilling og ingen indledning som »Artiklen handler om«. " +
+  "Er teksten kun en kort beskrivelse, skrives et tilsvarende kortere resume. Svar kun med resumeet.";
+const SUMMARY_TOKENS = 700;        // plads til overskrift og resume i svaret
+const SUMMARY_MAX_CHARS = 1200;
+const SUMMARY_MARK = /^[ \t]*[*_#]*[ \t]*resum[eé][ \t]*[*_]*[ \t]*:[ \t]*[*_]*[ \t]*/im;
+function cleanSummary(t) {
+  return stripMarkdown(String(t || "").replace(/^\s*resum[eé]\s*:\s*/i, "").replace(/\s+/g, " ").trim()).slice(0, SUMMARY_MAX_CHARS);
+}
+// Svaret deles i overskriften (før »Resume:«) og resumeet (efter). Uden »Resume:« er hele svaret overskriften
+function splitSummary(t) {
+  const s = String(t || ""), m = SUMMARY_MARK.exec(s);
+  return m ? { head: s.slice(0, m.index).trim(), summary: cleanSummary(s.slice(m.index + m[0].length)) } : { head: s, summary: "" };
 }
 
 // Kilo Auto og OpenRouters Free Models Router vælger selv modellen. Loggen viser, hvilken model der svarede –
@@ -614,9 +657,11 @@ function logAnswerModel(key, who, chosen, answered) {
 // =====================================================================
 // AI_TIMEOUT_MS (30 s for selve kaldet) står i shared.js sammen med fanens tidsgrænser
 const FIX_ATTEMPTS = 4;        // højst så mange tilpasninger af kaldet efter HTTP 400
-async function callAI({ text = "", settings, context = "", signal, feedback = "", label = "", urlText = "", genre = "", pre = null, raw = null }) {
+async function callAI({ text = "", settings, context = "", signal, feedback = "", label = "", urlText = "", genre = "", pre = null, raw = null, summary = false }) {
+  // Chromes indbyggede AI svarer kun med første linje: intet resume i samme kald
+  summary = summary && !raw && settings.provider !== "chrome_local";
   const prompt = raw ? raw.system : settings.prompt;
-  const userMsg = raw ? raw.user : buildUserMsg(text, context, feedback, label, urlText, genre);
+  const userMsg = raw ? raw.user : buildUserMsg(text, context, feedback, label, urlText, genre, summary);
   if (!isProvider(settings.provider)) throw new Error("Ukendt udbyder: " + settings.provider);
   const ollama = settings.provider === "ollama";
   const model = ollama ? String(settings.model || "").trim() : pickModel(settings.provider, settings.model)?.id || FIXED_MODELS[settings.provider];
@@ -628,7 +673,7 @@ async function callAI({ text = "", settings, context = "", signal, feedback = ""
   if (!settings.apiKey && NEEDS_KEY(settings.provider)) throw new Error("Ingen API-nøgle");
 
   const kilo = isKiloTier(settings.provider);
-  const ctx = { ...buildRequest(settings, model, prompt, userMsg, raw), settings, model, signal, pre,
+  const ctx = { ...buildRequest(settings, model, prompt, userMsg, raw || (summary ? { maxTokens: SUMMARY_TOKENS } : null)), settings, model, signal, pre,
     tier: tierFor(settings.provider, model),   // betalte OpenRouter-modeller har ingen; hver Groq-model sin egen
     chars: prompt.length + userMsg.length,
     adaptKey: settings.provider + "|" + model,   // Rettelser huskes pr. udbyder + model (Gemini har intet model-felt i kaldet)
@@ -647,7 +692,8 @@ async function callAI({ text = "", settings, context = "", signal, feedback = ""
     // Free Models Router og Kilo Auto vælger selv modellen: svaret fortæller hvilken
     if (settings.provider === "openrouter") logAnswerModel(settings.provider + "|" + model, "OpenRouter:", pickModel(settings.provider, model).name, data.model);
     if (kilo) logAnswerModel(settings.provider, "Kilo Code:", MODEL_NAMES[settings.provider], data.model);
-    recordUsage(statsKey(settings.provider, model), { ...usageFrom(settings.provider, data), ms, retry: !!feedback });   // feedback = andet forsøg
+    recordUsage(statsKey(settings.provider, model), { ...usageFrom(settings.provider, data), ms, retry: !!feedback,   // feedback = andet forsøg
+      kind: raw?.kind || (summary ? "inline" : "") });
     rewritten = answerText(settings.provider, data, kilo || ollama);   // Også Ollama kan skrive <think>…</think>
     // Tomt svar, fordi tænkningen brugte hele pladsen (Free Models Router), eller fordi tænkningen står i "reasoning"
     // og intet i "content" (Kilo Code, uanset finish_reason): prøves én gang mere, forfra med tænkning slået fra
@@ -664,10 +710,16 @@ async function callAI({ text = "", settings, context = "", signal, feedback = ""
     if (why) { const e = new Error("Gemini blokerede overskriften (" + why + ")"); e.blocked = why; throw e; }
   }
   if (!rewritten) throw new Error("Tomt svar fra AI. Rå svar: " + rawText.slice(0, 500));
-  const truncated = data.stop_reason === "max_tokens" ||
+  let truncated = data.stop_reason === "max_tokens" ||
     data.choices?.[0]?.finish_reason === "length" ||
     data.candidates?.[0]?.finishReason === "MAX_TOKENS";
-  return { text: raw ? String(rewritten).trim() : cleanHeadline(rewritten), truncated };
+  if (raw) return { text: String(rewritten).trim(), truncated };
+  if (!summary) return { text: cleanHeadline(rewritten), truncated };
+  // Afskåret efter »Resume:«: overskriften er hel, men det afskårne resume bruges ikke
+  const sp = splitSummary(rewritten);
+  if (truncated && sp.summary) { truncated = false; sp.summary = ""; }
+  if (sp.summary) recordInlineSummary(statsKey(settings.provider, model));
+  return { text: cleanHeadline(sp.head), truncated, summary: sp.summary };
 }
 
 // Chromes indbyggede AI: lokalt, kun antal kald og svartid tælles
@@ -1086,9 +1138,9 @@ async function rewriteHeadline({ text, article, context, label = "", genre = "",
   const fresh = cached && Date.now() - cached.t <= REVALIDATE_AFTER;
   if (cached && (fresh || cached.x === excerptHash)) {
     // Artiklen er uændret: markér posten som tjekket, så den ikke tjekkes igen foreløbig
-    if (!fresh && cached.v !== SKIP) await writeCache(key, cached.v, excerptHash);
+    if (!fresh && cached.v !== SKIP) await writeCache(key, cached.v, excerptHash, cached.s);
     if (cached.v === SKIP) return { skip: true, cached: true };
-    return { rewritten: cached.v, cached: true };
+    return { rewritten: cached.v, cached: true, ...(cached.s ? { summary: cached.s } : {}) };
   }
   // Blev opgaven annulleret, mens indstillinger og cache blev læst, startes intet kald
   if (takeEarlyCancel(jobId)) return { cancelled: true };
@@ -1110,6 +1162,9 @@ async function rewriteHeadline({ text, article, context, label = "", genre = "",
   finally { if (jobId) { flight.waiters.delete(jobId); jobToFlight.delete(jobId); } }
 }
 
+// Loglinje med udbyder/model og artiklens adresse på næste linje
+const logArticle = (level, used, article, ...msg) => ulogM(level, logModel(used), ...msg, "\n   Adresse:", article || "(intet link)");
+
 // Selve omskrivningen: kaldene, kvalitetstjekket, cachen og loggen. Giver svaret til fanen.
 async function runRewrite(job) {
   const { text, article, context, settings, key, excerptHash, force } = job;
@@ -1117,7 +1172,7 @@ async function runRewrite(job) {
   const aiText = liveMatch ? text.slice(liveMatch[0].length) : text;
   const st = { used: settings };   // Den model (valgt eller fra puljen), der svarede sidst
   // Loglinje om overskriften med udbyder/model og artiklens adresse på næste linje
-  const logHeadline = (level, ...msg) => ulogM(level, logModel(st.used), ...msg, "\n   Adresse:", article || "(intet link)");
+  const logHeadline = (level, ...msg) => logArticle(level, st.used, article, ...msg);
   // Afvisningen huskes i 1 dag – men ikke ved »Prøv igen« (force), som beholder den gamle omskrivning
   const skipRemembered = async () => { if (!force) await writeCache(key, SKIP, excerptHash); return { skip: true }; };
   try {
@@ -1131,9 +1186,9 @@ async function runRewrite(job) {
       return skipRemembered();
     }
     const out = liveMatch ? "Live: " + stripLive(rewritten) : rewritten;
-    await writeCache(key, out, excerptHash); // gemmes under opgavens egen nøgle
-    recordApproved(statsKey(st.used.provider, st.used.model));
-    return { rewritten: out };
+    await writeCache(key, out, excerptHash, st.summary); // gemmes under opgavens egen nøgle
+    recordApproved(statsKey(st.used.provider, st.used.model), !!st.inline);
+    return { rewritten: out, ...(st.summary ? { summary: st.summary } : {}) };
   } catch (err) {
     return rewriteError(err, st.used, text, logHeadline, skipRemembered);
   }
@@ -1144,9 +1199,14 @@ async function runRewrite(job) {
 async function rewriteAttempts({ text, aiText, context, label, genre, urlText, settings, ctrl, liveMatch, st, logHeadline }) {
   // Adressens tekst sendes med, når der intet uddrag er, eller uddraget er kort
   const useUrl = urlText && (!context || context.length < SHORT_EXCERPT) ? urlText : "";
+  // Resume i samme kald: kun i første forsøg og kun med et rigtigt uddrag (st.summary = resumeet)
+  const wantSummary = settings.summaryMode === "inline" && !!context && !context.startsWith("Artiklens titel:");
   let feedback = "";
   for (let attempt = 1; attempt <= 2; attempt++) {
-    let { text: rewritten, truncated } = await enqueue((signal) => callPooled({ aiText, context, label, genre, useUrl, feedback, settings, signal, ctrl, st }));
+    const summary = wantSummary && attempt === 1;
+    let { text: rewritten, truncated, summary: sum } = await enqueue((signal) => callPooled({ aiText, context, label, genre, useUrl, feedback, settings, signal, ctrl, st, summary }));
+    if (sum) st.summary = sum;
+    st.inline = summary && st.used.provider !== "chrome_local";   // kaldet havde resume-instruktionen
     if (liveMatch) rewritten = stripLive(rewritten);   // ordet tæller ikke med i ordgrænsen
     let reason = rejectReason(aiText, rewritten, truncated, attempt === 1 ? settings.maxWordsFirst : settings.maxWordsRetry);
     // Free Models Router kan vælge en sikkerhedsmodel, der svarer "User Safety: safe" – det er ikke en overskrift
@@ -1163,12 +1223,12 @@ async function rewriteAttempts({ text, aiText, context, label, genre, urlText, s
 }
 
 // Ét kald gennem puljen: den valgte model, eller den første ledige i brugerens liste. st.used = den model, der blev brugt
-async function callPooled({ aiText, context, label, genre, useUrl, feedback, settings, signal, ctrl, st }) {
+async function callPooled({ aiText, context, label, genre, useUrl, feedback, settings, signal, ctrl, st, summary = false }) {
   const both = AbortSignal.any ? AbortSignal.any([signal, ctrl.signal]) : signal;
-  const chars = settings.prompt.length + buildUserMsg(aiText, context, feedback, label, useUrl, genre).length;
+  const chars = settings.prompt.length + buildUserMsg(aiText, context, feedback, label, useUrl, genre, summary).length;
   const tg = await chooseTarget(settings, chars, both);
   st.used = tg.settings;
-  try { return await callAI({ text: aiText, settings: tg.settings, context, signal: both, feedback, label, genre, urlText: useUrl, pre: tg.pre }); }
+  try { return await callAI({ text: aiText, settings: tg.settings, context, signal: both, feedback, label, genre, urlText: useUrl, pre: tg.pre, summary }); }
   catch (e) {
     // Udbyderen er overbelastet eller har sagt stop: modellen hviler et minut, og næste forsøg tager den næste i puljen
     // Ikke Kilo – den har sin egen pause på 15 minutter (gateOnce), og minuttet her ville kun forsinke beskeden
@@ -1237,7 +1297,47 @@ async function lookupCached({ text, article }) {
   const e = await readUsableCache(key, text, settings);
   if (!e) return { miss: true };
   const stale = Date.now() - (e.t || 0) > REVALIDATE_AFTER;
-  return e.v === SKIP ? { skip: true, stale } : { rewritten: e.v, stale };
+  return e.v === SKIP ? { skip: true, stale } : { rewritten: e.v, stale, ...(e.s ? { summary: e.s } : {}) };
+}
+
+// Resume i eget kald (»AI-resume, når du beder om det«, og når et resume fra samme kald mangler). context = artiklens
+// tekst (højst SUMMARY_SOURCE_MAX tegn). Huskes i 30 dage som omskrivningerne (»c6_s…«, ryddes med dem); efter 2 timer
+// laves et nyt, hvis teksten er ændret. Samtidige forespørgsler på samme artikel deler ét kald
+const summaryFlights = new Map();
+async function summarizeArticle({ article, text = "", context = "", genre = "" }) {
+  const settings = await getSettings();
+  if (!settings.enabled) return { error: "UnbaitDK er slukket" };
+  if (!settings.apiKey && NEEDS_KEY(settings.provider)) return { error: "Ingen API-nøgle sat" };
+  const src = String(context || "").slice(0, SUMMARY_SOURCE_MAX);
+  if (!src) return { none: true };
+  const key = "c6_s" + await sha((normalizeUrl(article) || "t:" + text) + "\n" + settings.provider + "|" + settings.model);
+  const hash = await sha(src);
+  const cached = await readCache(key);
+  if (cached && typeof cached.v === "string" && (Date.now() - cached.t <= REVALIDATE_AFTER || cached.x === hash)) return { summary: cached.v, cached: true };
+  if (summaryFlights.has(key)) return summaryFlights.get(key);
+  const user = "Overskrift: " + text + (genre ? "\n" + genre : "") + "\n\nArtiklens tekst:\n" + src;
+  const p = enqueue(async (signal) => {
+    if (settings.provider === "chrome_local") {
+      const out = String(await localPrompt(SUMMARY_PROMPT, user, signal) || "").trim();
+      recordUsage("chrome_local", { input: 0, output: 0, ms: lastLocalMs, kind: "summary" });
+      return { text: out, truncated: false };
+    }
+    const tg = await chooseTarget(settings, SUMMARY_PROMPT.length + user.length, signal);
+    return callAI({ settings: tg.settings, signal, pre: tg.pre, raw: { system: SUMMARY_PROMPT, user, maxTokens: SUMMARY_TOKENS, kind: "summary" } });
+  }).then(async ({ text: out, truncated }) => {
+    let s = cleanSummary(out);
+    if (truncated) s = s.replace(/[^.!?…]*$/, "").trim();   // afskåret: kun hele sætninger
+    if (!s) return { error: "Tomt resume fra AI" };
+    await writeCache(key, s, hash);
+    return { summary: s };
+  }).catch((e) => {
+    const m = e.message || String(e);
+    if (/slukket/.test(m)) return { error: "UnbaitDK er slukket" };
+    logArticle("error", settings, article, "Resume fejlede:", e);
+    return { error: /429|RESOURCE_EXHAUSTED|quota/.test(m) ? "Kvote overskredet – vent et minut og prøv igen" : m };
+  }).finally(() => summaryFlights.delete(key));
+  summaryFlights.set(key, p);
+  return p;
 }
 
 // Hent artiklens HTML: kun fra de indbyggede sider (EB, B.T., TV 2 – builtin i sites.js), de medier, B.T. linker til,
@@ -1264,6 +1364,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case "cached": return reply(lookupCached(msg));
     case "fetchArticle": return reply(fetchArticle(msg.url));
     case "rewrite": return reply(rewriteHeadline(msg));
+    case "summarize": return reply(summarizeArticle(msg));
     case "cancelJob": cancelJob(msg.jobId); return false;
     case "keepOriginal": return reply(setKept(msg));
     case "tabIcon": setTabPaused(sender.tab?.id, !!msg.paused); return false;   // Pauset medie

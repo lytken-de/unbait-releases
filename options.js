@@ -24,6 +24,7 @@ let TIER_LIMITS = {}, TIER_DEFAULTS = {}, TIER_KEYS = {};
 const isTier = (t) => !!TIER_DEFAULTS[t];
 let currentTier = null;
 let paidPerUsd = 0;   // Estimeret omskrivninger pr. USD for den valgte betalte model (forsiden)
+let paidPerUsdInline = false;   // tallet er »Omskrivninger med resume pr. USD« (alle kald i tælleren har resume)
 let usage = null;   // dagens forbrug for den valgte gratis-tæller
 // OpenRouter: modellerne i den ekstra liste (kommer fra baggrundsscriptet) og det gemte valg
 // ---- Én modelliste ----
@@ -378,6 +379,20 @@ let lastStats = null;
 // Fælles for Forbrug-panelet og forsiden – »Siden 3. nov. kl. 14.05« og svartiden »1,2« (sekunder pr. kald)
 const sinceText = (t) => { const d = new Date(t); return "Siden " + d.toLocaleDateString("da-DK", { day: "numeric", month: "short" }) + " kl. " + d.toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }); };
 const speedText = (s) => (s.ms / s.timed / 1000).toLocaleString("da-DK", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+// Tællerens bunker (background.js, recordUsage): alle kald, resumeer i eget kald (sum) og omskrivninger med resume i samme
+// kald (inl). Resten (plain) er omskrivninger uden resume-tokens; kun de bruges til »Omskrivninger pr. USD«
+function statsSplit(s) {
+  const z = { calls: 0, cost: 0, ms: 0, timed: 0, ok: 0, made: 0 }, sum = { ...z, ...s.sum }, inl = { ...z, ...s.inl };
+  const plain = { calls: s.calls - sum.calls - inl.calls, cost: Math.max(0, (s.cost || 0) - sum.cost - inl.cost),
+    ms: (s.ms || 0) - sum.ms - inl.ms, timed: (s.timed || 0) - sum.timed - inl.timed, ok: (s.ok || 0) - inl.ok };
+  return { sum, inl, plain, rewrites: s.calls - sum.calls, any: sum.calls > 0 || inl.calls > 0 };
+}
+// Omskrivninger pr. USD for en bunke, afrundet til hele hundreder fra 1.000 (0 = intet tal)
+function perUsdOf(b) {
+  const x = b.ok > 0 && b.cost > 1e-9 ? b.ok / b.cost : 0;
+  return x >= 1000 ? Math.round(x / 100) * 100 : Math.round(x);
+}
+const usdText = (x) => x < 0.01 ? "under 0,01 USD" : "≈ " + x.toLocaleString("da-DK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " USD";
 async function showStats() {
   const p = currentProvider;
   updateDrawerSub();
@@ -386,7 +401,7 @@ async function showStats() {
   try { s = await chrome.runtime.sendMessage({ action: "tokenStats", provider: key }); } catch {}
   if (p !== currentProvider || key !== statsKeyOfChoice()) return;
   lastStats = s && s.calls ? s : null;
-  paidPerUsd = 0; if (!s || !s.calls) updateHome();   // Sættes igen nedenfor, når der er et tal
+  paidPerUsd = 0; paidPerUsdInline = false; if (!s || !s.calls) updateHome();   // Sættes igen nedenfor, når der er et tal
   const box = $("stats");
   const tiles = [];
   const tile = (label, value, note, span) => {
@@ -407,17 +422,18 @@ async function showStats() {
     kpi.firstChild.append(el("div", "num", "0"), el("div", "lbl", "godkendte omskrivninger"), el("div", "sub2", "af 0 kald"));
   } else {
     const hasOk = "ok" in s, hasRetries = "retries" in s;
-    // KPI: godkendte omskrivninger og godkendt-procent
+    const sp = statsSplit(s), all = sp.any ? " (alle kald)" : "";
+    // KPI: godkendte omskrivninger og godkendt-procent (resumeer i eget kald er ikke omskrivninger)
     const left = el("div", "");
     left.append(el("div", "num", nf(hasOk ? s.ok : s.calls)), el("div", "lbl", hasOk ? "godkendte omskrivninger" : "kald"),
-      el("div", "sub2", [hasOk ? `af ${nf(s.calls)} kald` : "", hasRetries ? `${nf(s.retries)} genforsøg` : ""].filter(Boolean).join(" · ")));
+      el("div", "sub2", [hasOk ? `af ${nf(sp.rewrites)} kald` : "", hasRetries ? `${nf(s.retries)} genforsøg` : ""].filter(Boolean).join(" · ")));
     kpi.replaceChildren(left);
-    if (hasOk) kpi.append(ring(Math.round(s.ok / s.calls * 100), "godkendt"));
+    if (hasOk && sp.rewrites > 0) kpi.append(ring(Math.round(s.ok / sp.rewrites * 100), "godkendt"));
     // Tokens
     if (isLocal(p)) {
       tile("Tokens", "Ingen", "kører lokalt, intet at betale for", true);
     } else {
-      const inTile = tile("Tokens ind", nf(s.input), p === "ollama" ? "kører lokalt, intet at betale for" : "", true);
+      const inTile = tile("Tokens ind" + all, nf(s.input), p === "ollama" ? "kører lokalt, intet at betale for" : "", true);
       if (s.cached) {
         const pct = Math.min(100, s.cached / Math.max(1, s.input) * 100);
         const split = el("div", "split"); const bl = document.createElement("b"); bl.style.width = pct + "%"; const gr = document.createElement("i"); gr.style.width = (100 - pct) + "%"; split.append(bl, gr);
@@ -427,13 +443,24 @@ async function showStats() {
         legend.append(l1, l2); inTile.append(split, legend);
       }
       const hasSpeed = !!s.timed;
-      tile("Tokens ud", nf(s.output), "modellens svar", !hasSpeed);
+      tile("Tokens ud" + all, nf(s.output), "modellens svar", sp.any ? false : !hasSpeed);
     }
-    if (s.timed) tile("Svartid", `${speedText(s)} sek.`, "pr. kald", isLocal(p));
-    // Omskrivninger pr. USD, afrundet til hele hundreder fra 1.000 (også på forsiden)
-    const perUsd = hasOk && s.cost > 0 && s.ok > 0 ? s.ok / s.cost : 0;
-    paidPerUsd = perUsd ? (perUsd >= 1000 ? Math.round(perUsd / 100) * 100 : Math.round(perUsd)) : 0; updateHome();
-    if (perUsd) tile("Estimeret omskrivninger pr. USD", "≈ " + nf(paidPerUsd), "", true);
+    if (!sp.any) { if (s.timed) tile("Svartid", `${speedText(s)} sek.`, "pr. kald", isLocal(p)); }
+    else {
+      // Resumeer: antallet ved siden af »Tokens ud«, svartiden for hver bunke og prisen for resumeer i eget kald
+      const parts = [sp.sum.calls ? `${nf(sp.sum.calls)} i eget kald` : "", sp.inl.made ? `${nf(sp.inl.made)} sammen med overskriften` : ""].filter(Boolean);
+      tile("Resumeer", nf(sp.sum.calls + sp.inl.made), parts.join(" · "), isLocal(p));
+      const sp1 = sp.plain.timed > 0, sp2 = sp.inl.timed > 0;
+      if (sp1) tile("Svartid uden resume", `${speedText(sp.plain)} sek.`, "pr. omskrivning", !sp2);
+      if (sp2) tile("Svartid med resume", `${speedText(sp.inl)} sek.`, "pr. omskrivning med resume", !sp1);
+      if (sp.sum.calls && sp.sum.cost > 0) tile("Resumeer i eget kald", usdText(sp.sum.cost), `${nf(sp.sum.calls)} ${sp.sum.calls === 1 ? "resume" : "resumeer"} · ikke med i omskrivninger pr. USD`, true);
+    }
+    // Omskrivninger pr. USD (også på forsiden): kun kald uden resume-tokens; omskrivninger med resume for sig
+    const usdPlain = hasOk ? perUsdOf(sp.plain) : 0, usdInl = hasOk ? perUsdOf(sp.inl) : 0;
+    paidPerUsd = usdPlain || usdInl; paidPerUsdInline = !usdPlain && !!usdInl; updateHome();
+    if (usdPlain) tile("Estimeret omskrivninger pr. USD", "≈ " + nf(usdPlain), sp.any ? `${nf(sp.plain.ok)} omskrivninger uden resume-tokens` : "", !usdInl);
+    if (usdInl) tile("Omskrivninger med resume pr. USD", "≈ " + nf(usdInl), usdPlain ? `${nf(sp.inl.ok)} omskrivninger, hvor resumeet er skrevet i samme kald`
+      : "»Omskrivninger pr. USD« vises ikke: alle kald i tælleren har resume-tokens", !usdPlain);
     if (isTier(currentTier) && !orPaid() && usage) {
       const L = readLimits(currentTier), uv = usedVsLimit(usage, L);
       const t = isHourTier(currentTier) ? tile(uv.label, `${nf(uv.used)} / ${nf(uv.limit)} kald`, "", true)
@@ -585,6 +612,16 @@ function showHide(h) {
   document.dispatchEvent(new Event("unbait:hide-shown"));   // options-ui.js viser mærker og valgknapper
 }
 
+// ---- Resume ved AI-ikonet (gemmes i sync som "summaryMode") ----
+// Rækken på forsiden: stor tekst og pille (eller dæmpet tekst ved »Fra«), som de andre rækker
+const SUMMARY_ROW = { off: ["Fra", "Intet resume", true], excerpt: ["Uddrag", "fra artiklen"], inline: ["AI-resume", "sammen med overskriften"], demand: ["AI-resume", "når du beder om det"] };
+const SUMMARY_NAMES = { off: "Fra", excerpt: "Uddrag fra artiklen", inline: "AI-resume sammen med overskriften", demand: "AI-resume, når du beder om det" };
+function readSummaryMode() { return summaryModeOf(document.querySelector('input[name="summaryMode"]:checked')?.value); }
+function showSummaryMode(v) {
+  const m = summaryModeOf(v);
+  document.querySelectorAll('input[name="summaryMode"]').forEach(i => { i.checked = i.value === m; });
+}
+
 // ---- Sider: hvilke sider unbAIt DK er aktiv på (gemmes i sync som "sites") ----
 function readSites() {
   return [...document.querySelectorAll("#sites input[data-site]:checked")].map(i => i.dataset.site);
@@ -726,7 +763,7 @@ function snapshot() {
   const clean = {};
   Object.keys(keys).sort().forEach(k => { if (keys[k]) clean[k] = keys[k]; });
   const f = readForm();
-  return JSON.stringify({ provider: f.provider, apiKeys: clean, prompt: f.prompt, limits: allLimits(), hide: readHide(), words: readWords(), sites: readSites(), models: chosenModel, custom: customModelsOut(), pool: chosenPool });
+  return JSON.stringify({ provider: f.provider, apiKeys: clean, prompt: f.prompt, limits: allLimits(), hide: readHide(), words: readWords(), sites: readSites(), models: chosenModel, custom: customModelsOut(), pool: chosenPool, summary: readSummaryMode() });
 }
 function setSaveState(st) { document.documentElement.dataset.save = st; if (st !== "pending" && st !== "saving") idleState = st; }
 function changed(delay = 0) {
@@ -765,7 +802,7 @@ async function doSave() {
       chrome.storage.local.set({ apiKeys: keys, ...Object.fromEntries(Object.entries(limits).filter(([t, L]) => L && TIER_KEYS[t]).map(([t, L]) => [TIER_KEYS[t], L])) }),
       chrome.storage.sync.set({ provider: s.provider, prompt: s.prompt, ...readHide(), maxWordsFirst: words.first, maxWordsRetry: words.retry, sites: readSites(),
         openrouterModel: chosenModel.openrouter, openaiModel: chosenModel.openai, groqModel: chosenModel.groq, ollamaModel: chosenModel.ollama,
-        customModels: customModelsOut(), pool: chosenPool })
+        customModels: customModelsOut(), pool: chosenPool, summaryMode: readSummaryMode() })
     ]);
   } catch (e) {
     // Ændringerne er IKKE gemt – de bliver stående i felterne og prøves igen ved næste ændring
@@ -800,7 +837,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Udbyder og prompt følger Chrome-kontoen (sync); nøgler ligger kun lokalt
   const data = await chrome.storage.sync.get({ provider: "openai", prompt: DEFAULT_PROMPT, ...HIDE_DEFAULTS,
-    maxWordsFirst: MAX_WORDS_FIRST, maxWordsRetry: MAX_WORDS_RETRY, standardPrompt: "", sites: null, openrouterModel: "", openaiModel: "", groqModel: "", ollamaModel: "", customModels: {}, pool: [] });
+    maxWordsFirst: MAX_WORDS_FIRST, maxWordsRetry: MAX_WORDS_RETRY, standardPrompt: "", sites: null, openrouterModel: "", openaiModel: "", groqModel: "", ollamaModel: "", customModels: {}, pool: [], summaryMode: "excerpt" });
   chosenPool = (Array.isArray(data.pool) ? data.pool : []).filter(id => POOL_ENTRIES.some(e => e.id === id));
   // Gemte modeller hos OpenAI og OpenRouter; findes en ikke længere i listen, vælges den første
   const valid = (g, v) => (GROUPS[g] || []).some(m => m.value === v) ? v : (GROUPS[g]?.[0]?.value || "");
@@ -812,6 +849,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   standardPrompt = data.standardPrompt || "";
   $("maxFirst").value = data.maxWordsFirst; $("maxRetry").value = data.maxWordsRetry;
   showHide(data);
+  showSummaryMode(data.summaryMode);
   showSites(data.sites);
   const local = await chrome.storage.local.get({ apiKeys: {} });
   apiKeys = { ...local.apiKeys }; savedKeys = { ...apiKeys };
@@ -918,6 +956,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   TEXT_FIELDS.forEach(id => $(id).addEventListener("change", saveNow));
   document.querySelectorAll("#hideCats input, #hidePlus, #hideAds, #hideAdsAvisen, #hideAdsAller, #skipReelAds, #hideGames, #hideMode").forEach(el => el.addEventListener("change", () => changed()));
   $("hideWords").addEventListener("input", () => changed(TYPE_PAUSE));
+  document.querySelectorAll('input[name="summaryMode"]').forEach(el => el.addEventListener("change", () => changed()));
   // Sider: en ny side gemmes først, når Chrome har svaret på spørgsmålet om lov
   document.querySelectorAll("#sites input[data-site]").forEach(el => el.addEventListener("change", async () => { await askSitePermission(el); changed(); }));
   // Lukkes eller skjules siden midt i en pause, gemmes der med det samme
@@ -1017,6 +1056,7 @@ const PANELS = {
   ai: { title: "AI", sub: "Udbyder, model og nøgle" },
   sites: { title: "Sider", sub: "Hvor unbAIt DK er aktiv" },
   hide: { title: "Skjul indhold", sub: "Emner, ord og elementer" },
+  summary: { title: "Resume", sub: "Hvad artiklen handler om" },
   stats: { title: "Forbrug", sub: "" },
   prompt: { title: "Prompt", sub: "Instruktionen til AI'en" },
   help: { title: "Sådan virker det", sub: "", wide: true },
@@ -1185,7 +1225,7 @@ function updateHomeNow() {
   let label, note = "", big, small = "", meter = null;
   if (local) { label = "Kører lokalt"; big = "Gratis"; small = "intet sendes ud"; }
   else if (!free) {
-    label = "Estimeret omskrivninger pr. USD";
+    label = paidPerUsdInline ? "Omskrivninger med resume pr. USD" : "Estimeret omskrivninger pr. USD";
     const own = choice().custom && ownValid(group());   // eget model-id: prisen kendes ikke
     big = own ? "Pris ukendt" : paidPerUsd ? "≈ " + nf(paidPerUsd) : "Ingen kald endnu"; small = own ? "eget model-id" : "";
   }
@@ -1205,6 +1245,8 @@ function updateHomeNow() {
   $("sumAi").replaceChildren(...sumAi);
   $("sumSites").replaceChildren(el("span", "big", `${n} af ${total}`), ...pills(on.map(i => i.parentElement.textContent.trim()), 6));
   const hi = hideInfo();
+  const sm = SUMMARY_ROW[readSummaryMode()];
+  $("sumSummary").replaceChildren(el("span", "big", sm[0]), el("span", sm[2] ? "dimt" : "pill", sm[1]));
   $("sumHide").replaceChildren(...(hi.total ? [...pills([...hi.cats, ...hi.words, ...hi.elems], 6), el("span", "dimt", "· " + hi.mode)] : [el("span", "dimt", "Intet skjules")]));
   const ss = lastStats, since = ss && ss.since ? new Date(ss.since) : null;
   document.querySelector("#rowStats .t span").textContent = since
@@ -1214,7 +1256,9 @@ function updateHomeNow() {
   else {
     const nodes = [el("span", "big", nf("ok" in ss ? ss.ok : ss.calls)), el("span", "dimt", "ok" in ss ? "godkendte omskrivninger" : "kald")];
     if ("retries" in ss) nodes.push(el("span", "dimt", `· ${nf(ss.retries)} genforsøg`));
-    if (ss.timed) nodes.push(el("span", "dimt", `· ${speedText(ss)} sek. svartid`));
+    // Svartiden uden resume; har alle kald resume, svartiden med resume
+    const sv = statsSplit(ss), speed = sv.plain.timed > 0 ? sv.plain : sv.inl.timed > 0 ? sv.inl : ss;
+    if (speed.timed) nodes.push(el("span", "dimt", `· ${speedText(speed)} sek. svartid`));
     $("sumStats").replaceChildren(...nodes);
   }
   const w = readWords(), pr = $("prompt").value.trim(), pw = wordCount(pr);
@@ -1423,6 +1467,7 @@ async function showRestore(data) {
     `Udbyder: ${PROVIDER_NAMES[s.provider] || s.provider || "standard"}` + (pool ? ` · puljen: ${pool} ${pool === 1 ? "model" : "modeller"}` : ""),
     `Sider: ${sites.length} (${sites.map(siteName).join(", ")})`,
     `Skjul indhold: ${hide.length ? hide.join(" · ") : "intet"}`,
+    `Resume: ${SUMMARY_NAMES[summaryModeOf(s.summaryMode)]}`,
     `Prompt: ${prompt} · ordgrænser ${s.maxWordsFirst ?? MAX_WORDS_FIRST} / ${s.maxWordsRetry ?? MAX_WORDS_RETRY}`,
     `»Behold originalen«: ${kept} ${kept === 1 ? "artikel" : "artikler"}`,
     keys.length ? `API-nøgler: med (${keys.map(k => PROVIDER_NAMES[k] || k).join(", ")})` : "API-nøgler: ikke med – dine nuværende nøgler beholdes"
@@ -1438,7 +1483,7 @@ async function showRestore(data) {
 // Ukendte nøgler, forkerte typer og en udbyder, der ikke findes, springes over (resten gendannes).
 const SYNC_TYPES = { enabled: "boolean", provider: "string", openaiModel: "string", openrouterModel: "string", groqModel: "string", ollamaModel: "string", customModels: "object", pool: "array",
   prompt: "string", standardPrompt: "string", maxWordsFirst: "number", maxWordsRetry: "number", sites: "array", hideCats: "array",
-  hidePlus: "boolean", hideAds: "boolean", hideAdsAvisen: "boolean", hideAdsAller: "boolean", skipReelAds: "boolean", hideGames: "boolean", hideWords: "string", hideMode: "string" };
+  hidePlus: "boolean", hideAds: "boolean", hideAdsAvisen: "boolean", hideAdsAller: "boolean", skipReelAds: "boolean", hideGames: "boolean", hideWords: "string", hideMode: "string", summaryMode: "string" };
 function cleanSync(sync) {
   const out = {};
   for (const [k, t] of Object.entries(SYNC_TYPES)) {
@@ -1446,6 +1491,7 @@ function cleanSync(sync) {
     if (t === "array" ? Array.isArray(v) : typeof v === t) out[k] = v;
   }
   if ("provider" in out && !isProvider(out.provider)) delete out.provider;
+  if ("summaryMode" in out && !SUMMARY_MODES.includes(out.summaryMode)) delete out.summaryMode;
   // Eget model-id: kun kendte udbydere med { id: gyldigt id, on: true/false }
   if ("customModels" in out) {
     const cm = out.customModels && !Array.isArray(out.customModels) ? out.customModels : {};
