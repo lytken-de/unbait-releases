@@ -17,16 +17,27 @@ function serialQueue() {
   return (fn) => { const run = chain.then(fn); chain = run.catch(() => {}); return run; };   // kæden går videre; den, der stillede opgaven, får fejlen
 }
 const logQueue = serialQueue();
+// Linjerne samles og gemmes samlet (højst LOG_SAVE_MS efter den første), ikke én læsning og skrivning af hele loggen pr. linje.
+// Loggen læses ved hver gemning, så »Ryd« på indstillingssiden gælder
+const LOG_SAVE_MS = 250;
+const logBuffer = [];
+let logTimer = null;
 
 // Et Map, der også gemmes i storage.session, så det overlever, at baggrundsscriptet stopper efter ca. 30 sekunders ro.
 // Det gemte læses ind ved opstart; de poster, der er sat i mellemtiden, vinder. Ryddes, når browseren lukkes.
+const STORED_SAVE_MS = 100;
 class StoredMap extends Map {
   constructor(name) {
     super();
     this.name = name;
     this.ready = chrome.storage.session.get(name).then(r => { for (const [k, v] of Object.entries(r[name] || {})) if (!super.has(k)) super.set(k, v); }).catch(warnErr("kunne ikke læse " + name));
   }
-  save() { this.ready.then(() => chrome.storage.session.set({ [this.name]: Object.fromEntries(this) })).catch(warnErr("kunne ikke gemme " + this.name)); }
+  // Flere ændringer lige efter hinanden gemmes samlet (STORED_SAVE_MS)
+  save() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.ready.then(() => chrome.storage.session.set({ [this.name]: Object.fromEntries(this) }))
+      .catch(warnErr("kunne ikke gemme " + this.name)), STORED_SAVE_MS);
+  }
   set(k, v) { super.set(k, v); this.save(); return this; }
   delete(k) { const r = super.delete(k); this.save(); return r; }
   clear() { super.clear(); this.save(); }
@@ -42,10 +53,16 @@ function ulogM(level, model, ...args) {
   (level === "error" ? console.error : level === "warn" ? console.warn : console.log)("[UnbaitDK]", ...args);
   const entry = { t: Date.now(), level, msg: logText(args) };
   if (model) entry.model = model;
-  logQueue(async () => {
+  logBuffer.push(entry);
+  logTimer ??= setTimeout(flushLog, LOG_SAVE_MS);
+}
+function flushLog() {
+  logTimer = null;
+  const batch = logBuffer.splice(0);
+  if (!batch.length) return Promise.resolve();
+  return logQueue(async () => {
     const { logEntries = [] } = await chrome.storage.session.get("logEntries");
-    logEntries.push(entry);
-    await chrome.storage.session.set({ logEntries: logEntries.slice(-LOG_MAX) });
+    await chrome.storage.session.set({ logEntries: logEntries.concat(batch).slice(-LOG_MAX) });
   }).catch(warnErr("kunne ikke gemme i loggen"));
 }
 
@@ -136,7 +153,7 @@ const localPromptDirect = localSessionCache();   // Basissessionen pr. systempro
 let lastLocalMs = 0;   // svartid for seneste lokale kald (uden ventetid i køen)
 function localPrompt(system, user, signal) {
   return localQueue(() => {
-    if (signal?.aborted) throw new Error("aborted: slukket");
+    if (signal?.aborted) throw offError("aborted: slukket");
     const t0 = Date.now();
     return (typeof LanguageModel === "undefined"
       ? viaOffscreen({ action: "localPrompt", system, user }).then(r => { if (r.error) throw new Error(r.error); return r.text; })
@@ -163,10 +180,39 @@ async function viaOffscreen(msg) {
 //   extensionens egne sider og baggrundsscriptet (standardniveauet TRUSTED_CONTEXTS), ikke af indholdsscriptet.
 // =====================================================================
 
+// Et felt i chrome.storage.local, der også holdes i hukommelsen, så det ikke læses ved hver overskrift. Egne skrivninger
+// genkendes i storage.onChanged (own); ændrer andre feltet (indstillingssiden, en gendannelse, en test), læses det
+// forfra næste gang. Værdien er ét fælles objekt: den, der ændrer i det, gemmer det bagefter med set
+class CachedKey {
+  constructor(key, fallback) { this.key = key; this.fallback = fallback; this.p = null; this.own = new Set(); }
+  get() {
+    return this.p ??= chrome.storage.local.get(this.key).then(r => r[this.key] ?? this.fallback(), (e) => { this.p = null; throw e; });
+  }
+  async set(v) {
+    this.p = Promise.resolve(v);
+    if (this.own.size > 50) this.own.clear();   // Chrome sender ingen ændring, når værdien er den samme
+    this.own.add(JSON.stringify(v));
+    await chrome.storage.local.set({ [this.key]: v });
+  }
+  changed(newValue) { if (!this.own.delete(JSON.stringify(newValue))) this.p = null; }
+}
+const cachedKeys = new Map();
+const cachedKey = (key, fallback = () => ({})) => cachedKeys.get(key) || cachedKeys.set(key, new CachedKey(key, fallback)).get(key);
+
+// Indstillingerne holdes i hukommelsen og læses forfra, når storage.sync eller nøglerne ændres (storage.onChanged).
+// Hver opgave får sin egen kopi
+let settingsP = null;
 async function getSettings() {
-  const s = await chrome.storage.sync.get({ provider: "openai", prompt: DEFAULT_PROMPT, enabled: true,
+  settingsP ??= readSettings().catch((e) => { settingsP = null; throw e; });
+  return { ...(await settingsP) };
+}
+async function readSettings() {
+  const s = await chrome.storage.sync.get({ provider: "openai", prompt: DEFAULT_PROMPT, enabled: true, sites: null,
     maxWordsFirst: MAX_WORDS_FIRST, maxWordsRetry: MAX_WORDS_RETRY, openrouterModel: "", openaiModel: "", groqModel: "", ollamaModel: "", customModels: {}, pool: [], summaryMode: "excerpt" });
   const { apiKeys = {} } = await chrome.storage.local.get("apiKeys");
+  // Siderne (»Sider«): kun kendte id'er; intet gemt valg -> standardsiderne
+  const ids = new Set(UNBAIT_SITES.map(x => x.id));
+  s.sites = Array.isArray(s.sites) ? s.sites.filter(id => ids.has(id)) : [...DEFAULT_SITES];
   s.summaryMode = summaryModeOf(s.summaryMode);
   if (!isProvider(s.provider)) s.provider = "openai"; // ukendt udbyder (fx fra en ændret sikkerhedskopi) -> standardvalget
   s.prompt = s.prompt || DEFAULT_PROMPT;
@@ -186,8 +232,7 @@ async function getSettings() {
 }
 
 async function isEnabled() {
-  const { enabled = true } = await chrome.storage.sync.get("enabled");
-  return enabled !== false;
+  return (await getSettings()).enabled !== false;
 }
 
 // =====================================================================
@@ -213,8 +258,12 @@ function normalizeUrl(url) {
   } catch { return ""; }
 }
 
-async function settingsSignature(s) {
-  return sha(s.prompt + "|" + s.provider + "|" + s.model);
+// Indstillingernes øjebliksbillede i cache-nøglen; huskes, så prompten ikke hashes ved hver overskrift
+const sigCache = new Map();
+function settingsSignature(s) {
+  const k = s.prompt + "|" + s.provider + "|" + s.model;
+  if (!sigCache.has(k)) { if (sigCache.size > 20) sigCache.clear(); sigCache.set(k, sha(k)); }
+  return sigCache.get(k);
 }
 
 async function cacheKeyFor(article, text, sig) {
@@ -237,7 +286,7 @@ async function readCache(key) {
   const r = await chrome.storage.local.get(key);
   const e = r[key];
   if (!e) return null;
-  if (isExpired(e)) { chrome.storage.local.remove(key); return null; }
+  if (isExpired(e)) { chrome.storage.local.remove(key).catch(warnErr("cache-oprydning")); return null; }
   return e;
 }
 
@@ -253,13 +302,17 @@ async function writeCache(key, value, excerptHash, summary = "") {
   }
 }
 
-// Fjerner udløbne svar. aggressive = lageret er fuldt.
+// Cachens nøgler (»c6_…«). getKeys læser kun nøglerne, ikke værdierne
+const isCacheKey = (k) => k.startsWith("c6_");
+async function cacheKeys() {
+  return (await chrome.storage.local.getKeys()).filter(isCacheKey);
+}
+// Fjerner udløbne svar. aggressive = lageret er fuldt. Kun cachens poster læses (ikke nøgler, forbrug osv.)
 async function cleanCache(aggressive = false) {
-  const all = await chrome.storage.local.get(null);
+  const all = await chrome.storage.local.get(await cacheKeys());
   const now = Date.now();
   const remove = [], live = [];
   for (const [k, e] of Object.entries(all)) {
-    if (!k.startsWith("c6_")) continue; // kun cache-nøgler
     if (isExpired(e, now)) remove.push(k); else live.push([k, e.t || 0]);
   }
   if (aggressive) {
@@ -267,20 +320,19 @@ async function cleanCache(aggressive = false) {
     live.slice(0, Math.ceil(live.length / 2)).forEach(([k]) => remove.push(k));
   }
   if (remove.length) await chrome.storage.local.remove(remove);
-  await chrome.storage.local.set({ lastCacheClean: now });
+  await cachedKey("lastCacheClean", () => 0).set(now);
   if (remove.length) ulog("info", "Cache ryddet:", remove.length, "fjernet");
 }
 
 // Tøm alle gemte omskrivninger (knap i indstillingerne). Nøgler og indstillinger bevares.
 async function clearCache() {
-  const all = await chrome.storage.local.get(null);
-  const keys = Object.keys(all).filter(k => k.startsWith("c6_"));
+  const keys = await cacheKeys();
   if (keys.length) await chrome.storage.local.remove(keys);
   return { removed: keys.length };
 }
 
 async function maybeCleanCache() {
-  const { lastCacheClean = 0 } = await chrome.storage.local.get("lastCacheClean");
+  const lastCacheClean = await cachedKey("lastCacheClean", () => 0).get();
   if (Date.now() - lastCacheClean > DAY) await cleanCache();
 }
 
@@ -308,8 +360,8 @@ function tierDef(tier) {
 
 async function getFreeLimits(tier = "gemini_free") {
   const T = tierDef(tier);
-  const got = (await chrome.storage.local.get(T.limitsKey))[T.limitsKey];
-  return { ...T.defaults, ...(got || {}) };
+  const got = await cachedKey(T.limitsKey, () => null).get();
+  return { ...T.defaults, ...cleanLimits(got) };
 }
 
 // Skønnet over et kalds tokens (til minut- og dagsgrænsen) bygger hos Groq på de seneste kalds faktiske forbrug
@@ -334,7 +386,7 @@ const withUsageLock = serialQueue();
 const MINUTE_WINDOW_MS = 61000, HOUR_WINDOW_MS = 3600000, GATE_SLACK_MS = 50;
 async function readUsage(tier = "gemini_free") {
   const T = tierDef(tier);
-  const stored = (await chrome.storage.local.get(T.usageKey))[T.usageKey];
+  const stored = await cachedKey(T.usageKey, () => null).get();
   const day = T.day();
   // Ny dag nulstiller dagstællerne, men minutvinduet fortsætter hen over midnat
   const u = stored && stored.day === day ? { ...stored } : { day, requests: 0, tokens: 0 };
@@ -354,7 +406,7 @@ function adjustFreeTokens(delta, stamp, tier = "gemini_free") {
     u.tokens = Math.max(0, u.tokens + delta);
     const e = u.minuteTok.find(x => x.t === stamp);
     if (e) e.n = Math.max(0, e.n + delta);
-    await chrome.storage.local.set({ [tierDef(tier).usageKey]: u });
+    await cachedKey(tierDef(tier).usageKey, () => null).set(u);
   });
 }
 
@@ -369,34 +421,36 @@ const clockDK = (t) => { const d = new Date(t); return String(d.getHours()).padS
 // Der er intet automatisk genforsøg, så teksten lover det ikke
 const kiloPauseMsg = (until) => `Kilo-grænsen er nået – kan bruges igen kl. ${clockDK(until)}. Genindlæs siden for at prøve igen.`;
 async function readKiloPause(tier) {
-  const p = (await chrome.storage.local.get("kiloPause")).kiloPause || {};
+  const p = await cachedKey("kiloPause").get();
   const until = Number(p[tier]) || 0;
   return until > Date.now() ? until : 0;
 }
 function setKiloPause(tier) {
   return withUsageLock(async () => {
-    const p = { ...((await chrome.storage.local.get("kiloPause")).kiloPause || {}) };
+    const p = { ...(await cachedKey("kiloPause").get()) };
     const until = Date.now() + KILO_PAUSE_MS;
     p[tier] = until;
-    await chrome.storage.local.set({ kiloPause: p });
+    await cachedKey("kiloPause").set(p);
     ulog("warn", "Kilo Code:", MODEL_NAMES[tier], "gav HTTP 429 – pause til kl.", clockDK(until));
     return until;
   });
 }
 
+// unbAIt DK's egne grænser er nået (dag, time, tokens, Kilo-pause): ingen genforsøg, puljen går videre
+const limitError = (msg) => new UnbaitError(msg, { code: "limit" });
 // Ét forsøg på at få plads: { stamp } = reserveret, { wait } = vent så mange ms, { full } = dagsgrænsen er nået (fejl).
 // Delt mellem freeTierGate (venter) og puljen (vælger en anden model i stedet for at vente)
 function gateOnce(estimatedTokens, tier = "gemini_free") {
   return withUsageLock(async () => {
     // Kilo holder pause efter 429 – som en fyldt grænse: puljen går videre, ellers vises beskeden
-    if (isKiloTier(tier)) { const until = await readKiloPause(tier); if (until) return { full: new Error(kiloPauseMsg(until)) }; }
+    if (isKiloTier(tier)) { const until = await readKiloPause(tier); if (until) return { full: limitError(kiloPauseMsg(until)) }; }
     const L = await getFreeLimits(tier);
     const u = await readUsage(tier);
-    if (L.rpd && u.requests >= L.rpd) return { full: new Error(tierDef(tier).dayMsg(L.rpd)) };
+    if (L.rpd && u.requests >= L.rpd) return { full: limitError(tierDef(tier).dayMsg(L.rpd)) };
     // Grænse pr. time (Kilo Code) – som dagsgrænsen: puljen går videre, ellers vises beskeden
-    if (L.rph && u.hour.length >= L.rph) return { full: new Error(tierDef(tier).hourMsg(L.rph)) };
+    if (L.rph && u.hour.length >= L.rph) return { full: limitError(tierDef(tier).hourMsg(L.rph)) };
     // Tokens pr. dag (Groq). Tokens fra Groqs cache tæller ikke med (rettes efter hvert kald)
-    if (L.tpd && u.tokens + estimatedTokens > L.tpd) return { full: new Error(tierDef(tier).tokMsg || "Dagens tokens er brugt") };
+    if (L.tpd && u.tokens + estimatedTokens > L.tpd) return { full: limitError(tierDef(tier).tokMsg || "Dagens tokens er brugt") };
     if (L.rpm && u.minute.length >= L.rpm) return { wait: MINUTE_WINDOW_MS - (Date.now() - Math.min(...u.minute)) + GATE_SLACK_MS };
     // Tokens pr. minut: vent, til der er plads (et enkelt kald må altid komme igennem i et tomt minut)
     const tokMinute = u.minuteTok.reduce((a, e) => a + e.n, 0);
@@ -408,7 +462,7 @@ function gateOnce(estimatedTokens, tier = "gemini_free") {
     u.minuteTok.push({ t: now, n: estimatedTokens });
     u.requests += 1;
     u.tokens += estimatedTokens; // reservation – rettes til det faktiske forbrug bagefter
-    await chrome.storage.local.set({ [tierDef(tier).usageKey]: u });
+    await cachedKey(tierDef(tier).usageKey, () => null).set(u);
     return { stamp: now };
   });
 }
@@ -430,11 +484,11 @@ const KEEP_ALIVE_MS = 20000;
 function sleep(ms, signal) {
   // Et signal, der allerede er afbrudt, afviser straks, og lytteren fjernes igen ved normal afslutning
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) { reject(new Error("aborted: slukket")); return; }
+    if (signal?.aborted) { reject(offError("aborted: slukket")); return; }
     // getPlatformInfo kaldes kun for at holde baggrunden vågen; svaret og en eventuel fejl er ligegyldige
     const ping = ms > KEEP_ALIVE_MS ? setInterval(() => { try { chrome.runtime.getPlatformInfo().catch(() => {}); } catch {} }, KEEP_ALIVE_MS) : null;
     const done = () => { clearInterval(ping); signal?.removeEventListener("abort", onAbort); };
-    const onAbort = () => { clearTimeout(t); done(); reject(new Error("aborted: slukket")); };
+    const onAbort = () => { clearTimeout(t); done(); reject(offError("aborted: slukket")); };
     const t = setTimeout(() => { done(); resolve(); }, ms);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
@@ -479,11 +533,27 @@ function costOf(provider, usage, when = new Date()) {
 }
 
 const withStatsLock = serialQueue();
+// Forbruget holdes i hukommelsen og gemmes samlet kort efter sidste ændring (STATS_SAVE_MS) – ikke ved hvert kald.
+// Indstillingssiden får tallene fra baggrunden (handlingen tokenStats) og tegner forfra, når de er gemt
+const STATS_SAVE_MS = 1000;
+const tokenStatsStore = cachedKey("tokenStats");
+let statsTimer = null;
+// fn ændrer i hele tokenStats; giver den false, var der intet at ændre
+function updateStats(fn) {
+  return withStatsLock(async () => {
+    if (fn(await tokenStatsStore.get()) === false) return;
+    clearTimeout(statsTimer);
+    statsTimer = setTimeout(saveStats, STATS_SAVE_MS);
+  }).catch(warnErr("kunne ikke gemme forbrug"));
+}
+function saveStats() {
+  statsTimer = null;
+  return withStatsLock(async () => tokenStatsStore.set(await tokenStatsStore.get())).catch(warnErr("kunne ikke gemme forbrug"));
+}
 
 function recordUsage(provider, usage) {
-  return withStatsLock(async () => {
-    const { tokenStats = {} } = await chrome.storage.local.get("tokenStats");
-    const s = tokenStats[provider] || { calls: 0, input: 0, output: 0, since: Date.now() };
+  return updateStats((tokenStats) => {
+    const s = tokenStats[provider] ||= { calls: 0, input: 0, output: 0, since: Date.now() };
     s.calls += 1; s.input += usage.input; s.output += usage.output;
     s.cached = (s.cached || 0) + (usage.cached || 0);
     // Svartid: summen og antal målte kald (ældre tællere har ingen målinger)
@@ -499,46 +569,38 @@ function recordUsage(provider, usage) {
       b.calls += 1; b.cost += costOf(provider, usage);
       if (usage.ms > 0) { b.ms += usage.ms; b.timed += 1; }
     }
-    tokenStats[provider] = s;
-    await chrome.storage.local.set({ tokenStats });
-  }).catch(e => console.warn("Kunne ikke gemme forbrug:", e));
+  });
 }
 
 // Et resume, AI'en skrev i samme kald som overskriften (tælles under »Resumeer«)
 function recordInlineSummary(provider) {
-  return withStatsLock(async () => {
-    const { tokenStats = {} } = await chrome.storage.local.get("tokenStats");
+  return updateStats((tokenStats) => {
     const b = tokenStats[provider]?.inl;
-    if (!b) return;
+    if (!b) return false;
     b.made = (b.made || 0) + 1;
-    await chrome.storage.local.set({ tokenStats });
-  }).catch(e => console.warn("Kunne ikke gemme forbrug:", e));
+  });
 }
 
 // En godkendt omskrivning fra AI'en (ikke fra UnbaitDK's cache). inline = svaret kom fra et kald med resume
 function recordApproved(provider, inline = false) {
-  return withStatsLock(async () => {
-    const { tokenStats = {} } = await chrome.storage.local.get("tokenStats");
+  return updateStats((tokenStats) => {
     const s = tokenStats[provider];
-    if (!s) return;
+    if (!s) return false;
     s.ok = (s.ok || 0) + 1;
     if (inline) (s.inl ||= { calls: 0, cost: 0, ms: 0, timed: 0, ok: 0 }).ok += 1;
-    await chrome.storage.local.set({ tokenStats });
-  }).catch(e => console.warn("Kunne ikke gemme forbrug:", e));
-}
-
-function getTokenStats(provider) {
-  return withStatsLock(async () => {
-    const { tokenStats = {} } = await chrome.storage.local.get("tokenStats");
-    return tokenStats[provider] || null;
   });
 }
 
+function getTokenStats(provider) {
+  return withStatsLock(async () => (await tokenStatsStore.get())[provider] || null);
+}
+
+// Nulstilling gemmes med det samme
 function resetTokenStats(provider) {
   return withStatsLock(async () => {
-    const { tokenStats = {} } = await chrome.storage.local.get("tokenStats");
+    const tokenStats = await tokenStatsStore.get();
     delete tokenStats[provider];
-    await chrome.storage.local.set({ tokenStats });
+    await tokenStatsStore.set(tokenStats);
     return { ok: true };
   });
 }
@@ -660,12 +722,13 @@ const FIX_ATTEMPTS = 4;        // højst så mange tilpasninger af kaldet efter 
 async function callAI({ text = "", settings, context = "", signal, feedback = "", label = "", urlText = "", genre = "", pre = null, raw = null, summary = false }) {
   // Chromes indbyggede AI svarer kun med første linje: intet resume i samme kald
   summary = summary && !raw && settings.provider !== "chrome_local";
+  await storedReady();
   const prompt = raw ? raw.system : settings.prompt;
   const userMsg = raw ? raw.user : buildUserMsg(text, context, feedback, label, urlText, genre, summary);
   if (!isProvider(settings.provider)) throw new Error("Ukendt udbyder: " + settings.provider);
   const ollama = settings.provider === "ollama";
   const model = ollama ? String(settings.model || "").trim() : pickModel(settings.provider, settings.model)?.id || FIXED_MODELS[settings.provider];
-  if (ollama && !model) throw new Error(OLLAMA_MSG.noModel);
+  if (ollama && !model) throw ollamaError("noModel");
   if (settings.provider === "chrome_local") {
     if (raw) throw new Error("Chromes indbyggede AI kan ikke bruges til forslag til prompten");
     return callLocalAI(prompt, userMsg, signal, !!feedback);
@@ -768,7 +831,7 @@ function buildRequest(settings, model, prompt, userMsg, raw) {
 async function sendWithFixes(ctx) {
   for (let attempt = 0; ; attempt++) {
     const { reserved, stamp } = await reserveSlot(ctx);
-    if (ctx.signal?.aborted) throw new Error("aborted: slukket");
+    if (ctx.signal?.aborted) throw offError("aborted: slukket");
     const send = () => fetchWithTimeout(ctx.url, { method: "POST", headers: ctx.headers, body: JSON.stringify(ctx.body) }, AI_TIMEOUT_MS, ctx.signal);
     const ollama = ctx.settings.provider === "ollama";
     let t0 = Date.now();
@@ -781,19 +844,31 @@ async function sendWithFixes(ctx) {
     // Kilos 429 sætter varianten på pause (se KILO_PAUSE_MS). Fejlen kastes, så puljen straks tager reserven;
     // uden reserve stopper næste forsøg ved pausen i gateOnce uden at sende noget
     if (status === 429 && isKiloTier(ctx.tier)) await setKiloPause(ctx.tier);
-    if (ollama && status === 403) throw new Error(OLLAMA_MSG.origins);
+    if (ollama && status === 403) throw ollamaError("origins");
     const fix = status === 400 && attempt < FIX_ATTEMPTS ? findFix(ctx.body, raw) : null;
     if (!fix) {
       const kind = rejectKind(ctx.settings.provider, status, raw);
       if (kind) recordHealth(ctx.settings.provider, ctx.model, false, kind);
-      if (ollama && kind === "model") throw new Error(OLLAMA_MSG.unknown(ctx.model));
-      throw new Error(`HTTP ${status}: ${raw.slice(0, 300)}`);
+      if (ollama && kind === "model") throw ollamaError("unknown", ctx.model);
+      throw httpError(status, raw);
     }
     applyFix(ctx.body, fix);
     if (!ctx.router) paramFixes.set(ctx.adaptKey, [...(paramFixes.get(ctx.adaptKey) || []), fix]);
     ulog("info", "Model", ctx.body.model, "– tilpasser kald:", fix, ctx.router ? "(kun dette kald)" : "");
   }
 }
+// En afvist forespørgsel: teksten har status og starten af svaret (loggen og beskeden); quota = kvoten hos
+// udbyderen er brugt (HTTP 429, eller udbyderens egen kode for en brugt kvote)
+function httpError(status, raw) {
+  const body = String(raw || "").slice(0, 2000);
+  return new UnbaitError(`HTTP ${status}: ${body.slice(0, 300)}`,
+    { code: "http", status, body, quota: status === 429 || /RESOURCE_EXHAUSTED|insufficient_quota/.test(body) });
+}
+// Midlertidigt problem hos udbyderen (kvote, overbelastet, serverfejl): køen prøver igen, og puljen lader modellen hvile
+const BUSY_STATUS = new Set([429, 500, 502, 503, 504, 529]);
+const isBusyError = (e) => e?.code === "http" && BUSY_STATUS.has(e.status);
+// Fejl, køen prøver igen: et travlt svar, intet net eller tidsgrænsen for kaldet
+const isRetryable = (e) => isBusyError(e) || e?.code === "network" || e?.code === "timeout";
 // ---- Modellens status (prikken ved »Model« i indstillingerne; modelHealthState i shared.js) ----
 // Sidste kald pr. "udbyder|model": lykkedes, eller nøglen/modellen blev afvist. En afvist nøgle gemmes under "udbyder|*",
 // så den gælder alle udbyderens modeller, til et kald lykkes igen. Midlertidige fejl (429, 5xx, tidsgrænse, intet net)
@@ -802,7 +877,7 @@ const healthQueue = serialQueue();
 const HEALTH_WRITE_MS = 3600 * 1000;
 function recordHealth(provider, model, ok, kind) {
   return healthQueue(async () => {
-    const { modelHealth = {} } = await chrome.storage.local.get("modelHealth");
+    const modelHealth = await cachedKey("modelHealth").get();
     const key = provider + "|" + (model || ""), any = provider + "|*", now = Date.now(), prev = modelHealth[key];
     if (ok) {
       const keyBad = modelHealth[any]?.ok === false;
@@ -811,7 +886,7 @@ function recordHealth(provider, model, ok, kind) {
       if (keyBad) modelHealth[any] = { t: now, ok: true };
     } else if (kind === "key") modelHealth[any] = { t: now, ok: false, kind };
     else modelHealth[key] = { t: now, ok: false, kind };
-    await chrome.storage.local.set({ modelHealth });
+    await cachedKey("modelHealth").set(modelHealth);
   }).catch(warnErr("modellens status"));
 }
 // Betyder en HTTP-fejl, at nøglen ("key") eller modellen ("model") er afvist? Ellers null
@@ -827,8 +902,8 @@ function rejectKind(provider, status, raw) {
 }
 // ---- Ollama ----
 const ollamaQueue = serialQueue();
-// Beskederne til statusboksen og »Test forbindelse« (som i svAIr). De matcher ikke køens genforsøg (enqueue), så en Ollama,
-// der ikke kører eller er for langsom, ikke prøves igen fire gange
+// Beskederne til statusboksen og »Test forbindelse« (som i svAIr). Fejlene har koden "ollama" (ollamaError), som køen
+// ikke prøver igen, så en Ollama, der ikke kører eller er for langsom, ikke prøves igen fire gange
 const OLLAMA_MSG = {
   noModel: "Vælg en Ollama-model i indstillingerne",
   origins: "Ollama afviste kaldet fra unbAIt DK. Ollama skal have lov til at tage imod kald fra udvidelsen (OLLAMA_ORIGINS). Se indstillingerne",
@@ -837,13 +912,18 @@ const OLLAMA_MSG = {
   noPermission: "Chrome gav ikke lov til Ollama. Vælg Ollama i indstillingerne igen",
   unknown: (m) => `Ollama kender ikke modellen »${m}«. Vælg en anden model i indstillingerne`
 };
+// Ollamas fejl har koden "ollama", så køen ikke prøver dem igen; kind = nøglen i OLLAMA_MSG
+const ollamaError = (kind, ...args) => {
+  const m = OLLAMA_MSG[kind];
+  return new UnbaitError(typeof m === "function" ? m(...args) : m, { code: "ollama", kind });
+};
 async function ollamaSend(send, ctx) {
-  if (!(await chrome.permissions.contains({ origins: OLLAMA_ORIGINS }).catch(() => false))) throw new Error(OLLAMA_MSG.noPermission);
-  if (ctx.signal?.aborted) throw new Error("aborted: slukket");
+  if (!(await chrome.permissions.contains({ origins: OLLAMA_ORIGINS }).catch(() => false))) throw ollamaError("noPermission");
+  if (ctx.signal?.aborted) throw offError("aborted: slukket");
   try { return await send(); }
   catch (e) {
-    if (ctx.signal?.aborted || /slukket/.test(e.message || "")) throw e;
-    throw new Error(e?.name === "AbortError" ? OLLAMA_MSG.slow : OLLAMA_MSG.offline);
+    if (ctx.signal?.aborted || isOff(e)) throw e;
+    throw ollamaError(e?.code === "timeout" ? "slow" : "offline");
   }
 }
 // Indstillingssidens »Hent modeller fra Ollama«: { models: [navne] } eller { error: "permission" | "origins" | "offline" | "http" }
@@ -1021,7 +1101,9 @@ function retryFeedback(reason, out) {
 // =====================================================================
 const poolCool = new StoredMap("poolCool");   // modellens id -> tidspunkt, den må bruges igen (efter 429/5xx fra udbyderen); gemt i storage.session
 const POOL_COOL_MS = 60000;
-const POOL_COOL_RE = /HTTP (429|500|502|503|504|529)|overloaded|RESOURCE_EXHAUSTED/i;
+// Kortene i storage.session er først læst ind kort efter, at baggrundsscriptet er startet (StoredMap.ready). Kaldene
+// venter på dem, så fx en kendt rettelse af kaldet også bruges i første kald, efter at Chrome har genstartet scriptet
+const storedReady = () => Promise.all([tokPerChar, paramFixes, lastAnswerModel, poolCool].map(m => m.ready));
 function poolCandidates(settings) {
   const tier = tierFor(settings.provider, settings.model);
   const first = { id: poolId(settings.provider, settings.model), tier, settings };
@@ -1037,6 +1119,7 @@ function poolCandidates(settings) {
   return out;
 }
 async function chooseTarget(settings, chars, signal) {
+  await storedReady();
   const cands = poolCandidates(settings);
   if (cands.length < 2) return { settings };   // ingen pulje: callAI venter selv på plads
   for (;;) {
@@ -1049,7 +1132,7 @@ async function chooseTarget(settings, chars, signal) {
       if (r.stamp) return { settings: c.settings, id: c.id, pre: { tier: c.tier, reserved, stamp: r.stamp } };
       if (r.wait) wait = Math.min(wait, r.wait); else if (!firstFull) firstFull = r.full;
     }
-    if (!isFinite(wait)) throw firstFull || new Error("Ingen model til rådighed");   // alle har nået dagsgrænsen
+    if (!isFinite(wait)) throw firstFull || limitError("Ingen model til rådighed");   // alle har nået dagsgrænsen
     await sleep(wait, signal);
   }
 }
@@ -1073,12 +1156,11 @@ async function enqueue(fn) {
   try {
     for (let attempt = 0; ; attempt++) {
       // Tjek lige før hvert kald, at UnbaitDK stadig er tændt
-      if (myEpoch !== epoch || !(await isEnabled()) || ctrl.signal.aborted) throw new Error("UnbaitDK er slukket");
+      if (myEpoch !== epoch || !(await isEnabled()) || ctrl.signal.aborted) throw offError();
       try { return await fn(ctrl.signal); }
       catch (e) {
-        const m = e.message || "";
-        if (/slukket/.test(m) || ctrl.signal.aborted) throw new Error("UnbaitDK er slukket");
-        if (attempt < 3 && /HTTP (429|500|502|503|504|529)|overloaded|RESOURCE_EXHAUSTED|Failed to fetch|NetworkError|aborted/i.test(m)) {
+        if (isOff(e) || ctrl.signal.aborted) throw offError();
+        if (attempt < 3 && isRetryable(e)) {
           await sleep(2000 * (attempt + 1), ctrl.signal).catch(() => {});   // slukket under ventetiden: fanges i næste forsøg
           continue;
         }
@@ -1124,8 +1206,8 @@ const stripLive = (t) => String(t).replace(/^\s*live\b\s*:?\s*/i, "");
 async function rewriteHeadline({ text, article, context, label = "", genre = "", urlText = "", jobId, force = false }) {
   maybeCleanCache().catch(warnErr("cache-oprydning"));
   const settings = await getSettings(); // fast øjebliksbillede for hele opgaven
-  if (!settings.enabled) return { error: "UnbaitDK er slukket" };
-  if (!settings.apiKey && NEEDS_KEY(settings.provider)) return { error: "Ingen API-nøgle sat" };
+  if (!settings.enabled) return offReply();
+  if (!settings.apiKey && NEEDS_KEY(settings.provider)) return { error: "Ingen API-nøgle sat", code: "nokey" };
   if (!force && await isKept(article, text)) return { kept: true };   // »Behold originalen«
 
   const key = await cacheKeyFor(article, text, await settingsSignature(settings));
@@ -1232,7 +1314,7 @@ async function callPooled({ aiText, context, label, genre, useUrl, feedback, set
   catch (e) {
     // Udbyderen er overbelastet eller har sagt stop: modellen hviler et minut, og næste forsøg tager den næste i puljen
     // Ikke Kilo – den har sin egen pause på 15 minutter (gateOnce), og minuttet her ville kun forsinke beskeden
-    if (tg.id && POOL_COOL_RE.test(e.message || "") && !isKiloTier(tierFor(tg.settings.provider, tg.settings.model))) {
+    if (tg.id && isBusyError(e) && !isKiloTier(tierFor(tg.settings.provider, tg.settings.model))) {
       poolCool.set(tg.id, Date.now() + POOL_COOL_MS);
       ulog("info", "Puljen: " + (poolEntries().find(x => x.id === tg.id)?.name || tg.id) + " hviler et minut efter fejl");
     }
@@ -1240,10 +1322,20 @@ async function callPooled({ aiText, context, label, genre, useUrl, feedback, set
   }
 }
 
+// Svaret til fanen, når unbAIt DK er slukket eller opgaven afbrudt (fanen tæller det ikke som en fejl)
+const offReply = () => ({ error: "UnbaitDK er slukket", code: "off" });
+// Udbyderens afvisning som besked til fanen: overbelastet hos OpenRouters udbyder eller brugt kvote. Ellers null
+function busyReply(err, provider) {
+  // OpenRouters udbyder (fx Google bag Gemma) afviser, fordi den er overbelastet – ikke en kvote hos brugeren
+  if (provider === "openrouter" && err?.status === 429 && /upstream|Provider returned error/i.test(err.body || ""))
+    return { error: "Modellen er overbelastet hos udbyderen – prøv en anden model eller senere", code: "busy" };
+  if (err?.quota) return { error: "Kvote overskredet – vent et minut og prøv igen", code: "quota" };
+  return null;
+}
 // En fejl under omskrivningen -> svaret til fanen (originalen bliver stående)
 function rewriteError(err, used, text, logHeadline, skipRemembered) {
   const msg = err.message || String(err);
-  if (/slukket/.test(msg)) return { error: "UnbaitDK er slukket" };
+  if (isOff(err)) return offReply();
   // Gemini blokerede overskriften: ikke en fejl – originalen bliver stående som ved et afvist svar,
   // og blokeringen huskes i 1 dag, så overskriften ikke sendes igen ved hver indlæsning
   if (err.blocked) {
@@ -1257,11 +1349,7 @@ function rewriteError(err, used, text, logHeadline, skipRemembered) {
     return { skip: true };
   }
   ulogM("error", logModel(used), "AI error:", err);
-  // OpenRouters udbyder (fx Google bag Gemma) afviser, fordi den er overbelastet – ikke en kvote hos brugeren
-  if (used.provider === "openrouter" && /HTTP 429/.test(msg) && /upstream|Provider returned error/i.test(msg))
-    return { error: "Modellen er overbelastet hos udbyderen – prøv en anden model eller senere" };
-  if (/429|RESOURCE_EXHAUSTED|quota/.test(msg)) return { error: "Kvote overskredet – vent et minut og prøv igen" };
-  return { error: msg };
+  return busyReply(err, used.provider) || { error: msg, code: err.code || "error" };
 }
 
 function cancelJob(jobId) {
@@ -1275,14 +1363,14 @@ function cancelJob(jobId) {
 // »Behold originalen« (højreklik på AI-ikonet): artikler, der ikke skal omskrives. Egen liste i storage.local
 // (keptArticles: { id: tidspunkt }), så den ikke forsvinder med »Slet gemte omskrivninger« eller et skift af model.
 const keptId = (article, text) => normalizeUrl(article) || "t:" + String(text || "").toLowerCase();
-async function isKept(article, text) { const { keptArticles = {} } = await chrome.storage.local.get("keptArticles"); return !!keptArticles[keptId(article, text)]; }
+async function isKept(article, text) { return !!(await cachedKey("keptArticles").get())[keptId(article, text)]; }
 const keptQueue = serialQueue();
 function setKept({ article, text, keep }) {
   return keptQueue(async () => {
-    const { keptArticles = {} } = await chrome.storage.local.get("keptArticles");
+    const keptArticles = await cachedKey("keptArticles").get();
     const id = keptId(article, text);
     if (keep) keptArticles[id] = Date.now(); else delete keptArticles[id];
-    await chrome.storage.local.set({ keptArticles });
+    await cachedKey("keptArticles").set(keptArticles);
     return { kept: !!keep };
   });
 }
@@ -1306,8 +1394,8 @@ async function lookupCached({ text, article }) {
 const summaryFlights = new Map();
 async function summarizeArticle({ article, text = "", context = "", genre = "" }) {
   const settings = await getSettings();
-  if (!settings.enabled) return { error: "UnbaitDK er slukket" };
-  if (!settings.apiKey && NEEDS_KEY(settings.provider)) return { error: "Ingen API-nøgle sat" };
+  if (!settings.enabled) return offReply();
+  if (!settings.apiKey && NEEDS_KEY(settings.provider)) return { error: "Ingen API-nøgle sat", code: "nokey" };
   const src = String(context || "").slice(0, SUMMARY_SOURCE_MAX);
   if (!src) return { none: true };
   const key = "c6_s" + await sha((normalizeUrl(article) || "t:" + text) + "\n" + settings.provider + "|" + settings.model);
@@ -1331,10 +1419,9 @@ async function summarizeArticle({ article, text = "", context = "", genre = "" }
     await writeCache(key, s, hash);
     return { summary: s };
   }).catch((e) => {
-    const m = e.message || String(e);
-    if (/slukket/.test(m)) return { error: "UnbaitDK er slukket" };
+    if (isOff(e)) return offReply();
     logArticle("error", settings, article, "Resume fejlede:", e);
-    return { error: /429|RESOURCE_EXHAUSTED|quota/.test(m) ? "Kvote overskredet – vent et minut og prøv igen" : m };
+    return busyReply(e, settings.provider) || { error: e.message || String(e), code: e.code || "error" };
   }).finally(() => summaryFlights.delete(key));
   summaryFlights.set(key, p);
   return p;
@@ -1346,27 +1433,45 @@ const ARTICLE_EXTRA_HOSTS = /(^|\.)(euroinvestor\.dk|woman\.dk|berlingske\.dk|we
 async function fetchArticle(url) {
   try {
     const u = new URL(url), site = siteForHost(u.hostname);
+    // Kun https: en side hentet over http kan være ændret undervejs, og teksten ender i beskeden til AI'en
+    if (u.protocol !== "https:") return { html: "" };
     if (!site?.builtin && site?.id !== "jfm" && !ARTICLE_EXTRA_HOSTS.test(u.hostname)) return { html: "" };
     const { res, raw } = await fetchWithTimeout(u.href, { credentials: "include" }, ARTICLE_TIMEOUT_MS);
     // Adressen efter en evt. omdirigering, så indholdsscriptet kan godkende den rigtige artikel
-    return { html: res.ok ? raw.slice(0, ARTICLE_MAX_CHARS) : "", finalUrl: res.redirected ? res.url : "" };
+    return { html: res.ok ? trimHtml(raw).slice(0, ARTICLE_MAX_CHARS) : "", finalUrl: res.redirected ? res.url : "" };
   } catch {
     return { html: "" };
   }
 }
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+// Kommer beskeden fra en fane på en side, brugeren har valgt under Sider? Indholdsscriptet kører kun dér, så andet
+// er en side, der ikke skal kunne bruge brugerens API-nøgle eller hente artikler med brugerens cookies
+async function fromChosenSite(sender) {
+  if (!sender.tab || !sender.url) return false;
+  let host;
+  try { host = new URL(sender.url).hostname; } catch { return false; }
+  const site = siteForHost(host);
+  return !!site && (await getSites()).includes(site.id);
+}
+const DENIED = { error: "Ikke tilladt fra denne side", code: "denied" };
+
+// Alle beskeder fra faner og udvidelsens egne sider (navngivet, så testene kan kalde den med en bestemt afsender)
+function handleMessage(msg, sender, sendResponse) {
   if (!msg || typeof msg.action !== "string") return false;   // En besked uden handling ignoreres
-  const reply = (p) => { p.then(sendResponse, e => sendResponse({ error: e.message || String(e) })); return true; };
+  // En fejl sendes med sin kode (og status, kvote og Ollamas kind), så modtageren ikke skal læse teksten
+  const errReply = (e) => ({ error: e?.message || String(e), ...Object.fromEntries(["code", "status", "quota", "kind"].filter(k => e?.[k]).map(k => [k, e[k]])) });
+  const reply = (p) => { p.then(sendResponse, e => sendResponse(errReply(e))); return true; };
   // Indholdsscripts må kun bruge disse handlinger; resten kun fra extensionens egne sider
   const fromExtensionPage = sender.url && sender.url.startsWith(chrome.runtime.getURL(""));
+  // Handlinger, der kalder AI'en, henter artikler eller gemmer noget: kun fra en valgt side (eller udvidelsens egne sider)
+  const chosen = (fn) => reply((fromExtensionPage ? Promise.resolve(true) : fromChosenSite(sender)).then(ok => ok ? fn() : DENIED));
   switch (msg.action) {
-    case "cached": return reply(lookupCached(msg));
-    case "fetchArticle": return reply(fetchArticle(msg.url));
-    case "rewrite": return reply(rewriteHeadline(msg));
-    case "summarize": return reply(summarizeArticle(msg));
+    case "cached": return chosen(() => lookupCached(msg));
+    case "fetchArticle": return chosen(() => fetchArticle(msg.url));
+    case "rewrite": return chosen(() => rewriteHeadline(msg));
+    case "summarize": return chosen(() => summarizeArticle(msg));
     case "cancelJob": cancelJob(msg.jobId); return false;
-    case "keepOriginal": return reply(setKept(msg));
+    case "keepOriginal": return chosen(() => setKept(msg));
     case "tabIcon": setTabPaused(sender.tab?.id, !!msg.paused); return false;   // Pauset medie
     case "getEnabled": return reply(Promise.all([getSettings(), getSites(), getPaused()]).then(([s, sites, paused]) =>
       ({ enabled: s.enabled !== false, model: (s.provider === "ollama" ? "Ollama · " : "") + modelNameFor(s) + (poolCandidates(s).length > 1 ? " + flere" : ""), sites, paused })));   // »+ flere«, når puljen kan bruges
@@ -1393,7 +1498,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         .then(r => ({ rewritten: r.text })));
   }
   return false;
-});
+}
+chrome.runtime.onMessage.addListener(handleMessage);
 
 // =====================================================================
 // Ikon og tænd/sluk – tilstanden ligger i storage.sync, som alle faner lytter på
@@ -1421,9 +1527,7 @@ chrome.action.onClicked.addListener(async () => {
 // lov (optional_host_permissions). Fjernes fluebenet eller tilladelsen, afregistreres scriptet.
 // =====================================================================
 async function getSites() {
-  const { sites } = await chrome.storage.sync.get("sites");
-  const ids = new Set(UNBAIT_SITES.map(s => s.id));
-  return Array.isArray(sites) ? sites.filter(id => ids.has(id)) : [...DEFAULT_SITES];
+  return [...(await getSettings()).sites];
 }
 // Indholdsscriptets filer i rækkefølge – de samme som under content_scripts i manifest.json
 const CONTENT_JS = ["shared.js", "sites.js", "content.js"];
@@ -1528,6 +1632,9 @@ async function tellAllTabs(msg) {
 
 // Alle ændringer i lageret, baggrunden reagerer på, samlet ét sted
 chrome.storage.onChanged.addListener((changes, area) => {
+  // Først: indstillingerne og felterne i hukommelsen læses forfra, når de er ændret (også før lytterne herunder læser dem)
+  if (area === "sync" || (area === "local" && changes.apiKeys)) settingsP = null;
+  if (area === "local") for (const [k, c] of Object.entries(changes)) cachedKeys.get(k)?.changed(c.newValue);
   if (area === "sync") {
     // Tænd/sluk: ikon og annullering (fanerne lytter selv på storage.sync)
     if (changes.enabled) { const on = changes.enabled.newValue !== false; updateIcon(on); if (!on) cancelAll(); }

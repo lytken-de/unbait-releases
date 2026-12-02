@@ -739,15 +739,16 @@ function showTest(kind, title, detail = "") {
   box.hidden = false;
 }
 function clearTest() { $("testResult").hidden = true; $("testResult").replaceChildren(); }
-// Fejltekst -> overskrift og forklaring
-function testError(msg, provider) {
-  msg = String(msg || "");
-  if (/HTTP 40[13]\b|invalid[ _-]?api[ _-]?key|unauthori[sz]ed|authentication|permission[ _-]denied|API key not valid/i.test(msg))
+// Baggrundens fejlsvar ({ error, code, status, quota }) -> overskrift og forklaring. Koden og status afgør,
+// ikke teksten, som kan indeholde udbyderens svar
+function testError(res, provider) {
+  const msg = String(res?.error || "intet svar");
+  if (res?.status === 401 || res?.status === 403 || (res?.code === "http" && /invalid[ _-]?api[ _-]?key|unauthori[sz]ed|authentication|permission[ _-]denied|API key not valid/i.test(msg)))
     return ["Ugyldig API-nøgle", "Kontrollér nøglen og prøv igen."];
-  if (provider === "openrouter" && /HTTP 429/.test(msg) && /upstream|Provider returned error/i.test(msg))
+  if (provider === "openrouter" && res?.status === 429 && /upstream|Provider returned error/i.test(msg))
     return ["Modellen er overbelastet", "Prøv en anden model eller senere."];
-  if (/grænse er nået/i.test(msg)) return ["Kvote overskredet", msg];
-  if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) return ["Kvote overskredet", "Vent lidt, eller vælg en anden model."];
+  if (res?.code === "limit") return ["Kvote overskredet", msg];
+  if (res?.quota) return ["Kvote overskredet", "Vent lidt, eller vælg en anden model."];
   return ["Forbindelsen fejlede", msg.length > 160 ? msg.slice(0, 157) + "…" : msg];
 }
 
@@ -1037,7 +1038,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (myTest !== testSeq) return;   // en nyere test er startet – dette svar er forældet
       // Er udbyder eller model skiftet under testen, gælder resultatet ikke det nye valg –
       // forbindelsesstatus røres ikke, og resultatet viser navnet på den testede model
-      if (res.error) { showTest("err", ...testError(res.error, s.provider)); if (/OLLAMA_ORIGINS/.test(res.error)) showOllamaOrigins(true); }
+      if (res.error) { showTest("err", ...testError(res, s.provider)); if (res.code === "ollama" && res.kind === "origins") showOllamaOrigins(true); }
       else showTest("ok", "Forbindelsen virker", `${testedName} svarede: "${res.rewritten}"`);
       showFreeInfo(); // testen tæller også med i den gratis kvote
     } catch (e) {
@@ -1342,7 +1343,7 @@ function initPromptSuggest() {
     } catch (e) { res = { error: e.message || String(e) }; }
     if (my !== suggestSeq) return;   // lukket eller startet igen imens
     showFreeInfo();
-    if (!res || res.error) { renderSuggest("err", { error: testError(res?.error || "intet svar", currentProvider).join(": ") }); return; }
+    if (!res || res.error) { renderSuggest("err", { error: testError(res, currentProvider).join(": ") }); return; }
     suggestion = res;
     renderSuggest("ok", res);
     $("pmClose").focus({ preventScroll: true });
@@ -1501,6 +1502,16 @@ function cleanSync(sync) {
   return out;
 }
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+// Det, en sikkerhedskopi må sætte i storage.local: grænser med hele tal over 0 (cleanLimits i shared.js) og
+// »Behold originalen« med tidspunkter. Forkerte værdier springes over (resten gendannes)
+function cleanLocal(local) {
+  const out = {};
+  for (const [k, v] of Object.entries(isObj(local) ? local : {})) {
+    if (isLimitKey(k) && isObj(v)) { const L = cleanLimits(v); if (Object.keys(L).length) out[k] = L; }
+    else if (k === "keptArticles" && isObj(v)) out[k] = Object.fromEntries(Object.entries(v).filter(([, t]) => Number.isFinite(t)));
+  }
+  return out;
+}
 async function doRestore() {
   if (!bkPending) return;
   const { data, missing } = bkPending;
@@ -1515,7 +1526,7 @@ async function doRestore() {
   await chrome.storage.sync.set(sync);
   const stale = Object.keys(before).filter(k => !(k in sync));
   if (stale.length) await chrome.storage.sync.remove(stale);
-  const localNew = Object.fromEntries(Object.entries(data.local || {}).filter(([k, v]) => (isLimitKey(k) || k === "keptArticles") && isObj(v)));
+  const localNew = cleanLocal(data.local);
   const local = await chrome.storage.local.get(null);
   await chrome.storage.local.remove(Object.keys(local).filter(k => isLimitKey(k) || k === "keptArticles"));
   await chrome.storage.local.set(localNew);

@@ -27,6 +27,23 @@ Svar altid med én linje: kun den nye overskrift. Ingen kommentarer, forklaringe
 // (fx en fane uden indholdsscript), bruges .catch(() => {}) med en kort kommentar om hvorfor.
 const warnErr = (what) => (e) => console.warn("[UnbaitDK]", what + ":", e?.message || e);
 
+// Fejl med en kode: koden afgør, hvad der sker (genforsøg, pause, besked), aldrig fejlens tekst, som kan indeholde
+// udbyderens svar. code: "off" (slukket/afbrudt), "http" (+ status, body, quota), "network", "timeout",
+// "limit" (unbAIt DK's egen gratis-grænse) og "ollama" (+ kind, nøglen i OLLAMA_MSG). Teksten er til loggen og brugeren.
+class UnbaitError extends Error {
+  constructor(message, { code = "error", ...extra } = {}) {
+    super(message);
+    this.name = "UnbaitError";
+    this.code = code;
+    Object.assign(this, extra);
+  }
+}
+const offError = (msg = "UnbaitDK er slukket") => new UnbaitError(msg, { code: "off" });
+const isOff = (e) => e?.code === "off";
+// Chromes egne fejl fra fetch, når forbindelsen svigter (»Failed to fetch«, »network error«). Andre TypeErrors fra
+// fetch (fx en ugyldig header) er ikke netværksfejl og prøves ikke igen
+const NET_ERR = /^Failed to fetch$|network ?error/i;
+
 // Ordgrænser for kvalitetstjekket: standard 17 ord i første forsøg og 20 i andet; brugeren kan vælge 5–40
 const MAX_WORDS_FIRST = 17, MAX_WORDS_RETRY = 20, WORDS_MIN = 5, WORDS_MAX = 40;
 
@@ -51,6 +68,10 @@ const MAX_WORDS_FIRST = 17, MAX_WORDS_RETRY = 20, WORDS_MIN = 5, WORDS_MAX = 40;
 // Dagstællerens døgn: UTC, eller Stillehavstid for Googles gratis-niveau (nulstilles ca. kl. 9 dansk tid)
 function utcDay() { return new Date().toISOString().slice(0, 10); }
 function pacificDay() { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date()); }
+// Gratis-grænserne (gemt eller fra en sikkerhedskopi): kun hele tal over 0 i de kendte felter. Resten springes over,
+// så standardværdien gælder – en tekst som rpm: "abc" må ikke slå grænsen fra
+const LIMIT_FIELDS = ["rpm", "rpd", "tpm", "tpd", "rph"];
+const cleanLimits = (L) => Object.fromEntries(LIMIT_FIELDS.filter(k => Number.isInteger(L?.[k]) && L[k] > 0).map(k => [k, L[k]]));
 // Gratis Gemini: standard 15/minut, 500/dag og 250.000 tokens/minut (som Googles gratis-niveau for Gemini 3.5 Flash Lite).
 // Det er unbAIt DK's egne grænser – Googles faktiske grænser afhænger af projektet.
 const DEFAULT_FREE_LIMITS = { rpm: 15, rpd: 500, tpm: 250000 };
@@ -248,7 +269,8 @@ const SUMMARY_SOURCE_MAX = 5000;
 
 // ---- Tidsgrænser, der hænger sammen på tværs af filerne ----
 // Baggrunden: ét AI-kald højst AI_TIMEOUT_MS; køen prøver op til 4 gange ved netværksfejl/429/5xx (2, 4, 6 s pause).
-// Fanen venter REWRITE_TIMEOUT_MS på svaret og stiller opgaven i kø igen op til to gange (RETRY_WAIT_MS imellem).
+// Fanen venter REWRITE_TIMEOUT_MS på svaret og spørger igen op til to gange med samme opgave-id (RETRY_WAIT_MS imellem);
+// baggrunden arbejder videre imens, og det nye spørgsmål kobler sig på kaldet. Opgaven stoppes først, når fanen giver op.
 // Artiklen: baggrunden henter den højst ARTICLE_TIMEOUT_MS; fanen venter ARTICLE_MSG_TIMEOUT_MS på baggrundens svar og
 // højst CONTEXT_TIMEOUT_MS på hele uddraget (inkl. liveblog-feeds).
 const AI_TIMEOUT_MS = 30000, REWRITE_TIMEOUT_MS = 90000, RETRY_WAIT_MS = 5000, CACHED_TIMEOUT_MS = 5000;
@@ -263,25 +285,33 @@ function pagePath(url, base) {
   try { const u = new URL(url, base); return (u.hostname.replace(/^www\./, "") + u.pathname.replace(/\/+$/, "")).toLowerCase(); }
   catch { return ""; }
 }
-// fetch + læsning af HELE svaret under samme tidsgrænse. outerSignal (fx sluk) afbryder også, og så kastes
-// "aborted: slukket". Giver { res, raw }. Bruges af baggrunden, indholdsscriptet og versionstjekket.
+// fetch + læsning af HELE svaret under samme tidsgrænse. Giver { res, raw }. Fejl får en kode: outerSignal (fx sluk)
+// giver "off", tidsgrænsen "timeout" og en svigtende forbindelse "network". Bruges af baggrunden, indholdsscriptet og
+// versionstjekket.
 async function fetchWithTimeout(url, opts, ms, outerSignal) {
   const ctrl = new AbortController();
   const onAbort = () => ctrl.abort();
   outerSignal?.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(() => ctrl.abort(), ms);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, ms);
   try {
     const res = await fetch(url, { ...opts, signal: ctrl.signal });
     const raw = await res.text();
     return { res, raw };
   } catch (e) {
-    if (outerSignal?.aborted) throw new Error("aborted: slukket");
+    if (outerSignal?.aborted) throw offError("aborted: slukket");
+    if (timedOut) throw new UnbaitError(e?.message || String(e), { code: "timeout" });
+    if (e?.name === "TypeError" && NET_ERR.test(e.message || "")) throw new UnbaitError(e.message, { code: "network" });
     throw e;
   } finally {
     clearTimeout(timer);
     outerSignal?.removeEventListener("abort", onAbort);
   }
 }
+// Artiklens HTML uden det, uddraget aldrig bruger: scripts (undtagen strukturerede data, ld+json), stylesheets, SVG og
+// kommentarer. Gør beskeden fra baggrunden og fortolkningen i fanen mindre; ARTICLE_MAX_CHARS gælder bagefter
+const TRIM_HTML = /<script\b(?![^>]*application\/ld\+json)[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<svg\b[^>]*>[\s\S]*?<\/svg\s*>|<!--[\s\S]*?-->/gi;
+const trimHtml = (html) => String(html || "").replace(TRIM_HTML, "");
 // Kun links til release-repoet åbnes fra beskeden om ny version
 const UPDATE_ZIP = /^https:\/\/github\.com\/lytken-de\/unbait-releases\//;
 
