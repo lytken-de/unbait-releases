@@ -1,5 +1,5 @@
 {
-  "version": "2.15",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.15-chrome.zip",
-  "notes": "Rettelser og mindre arbejde: »Kvote overskredet« vises kun ved en rigtig kvotefejl, og svarer AI'en langsomt, bliver overskriften omskrevet, når svaret kommer. Udvidelsen bruger mindre kraft på nyhedssiderne og i baggrunden, og omskrivning og resume virker kun fra de sider, du har valgt."
+  "version": "2.16",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.16-chrome.zip",
+  "notes": "Oprydning i koden uden synlige ændringer: udvidelsen virker som før. Baggrunden er nu delt i flere filer, så hent hele mappen eller zip'en på ny i stedet for at kopiere enkelte filer."
 }

@@ -485,35 +485,37 @@
     });
   }
 
-  // EB: er alle kort i en gruppe skjult, skjules gruppen også, så der ikke står tomme rammer tilbage.
-  // Det samme gælder karrusellerne: her skjules hele blokken med overskrift.
-  function updateGroups() {
-    const groups = [];
-    if (SITE === "eb") {
+  // Grupper pr. side: [gruppen, dens kort]. Er alle kortene i en gruppe skjult, skjules gruppen også, så der ikke står
+  // tomme rammer tilbage (updateGroups)
+  const allerCarousels = (groups) => {
+    // Hele video-karrusellen (med overskriften, fx »Fik du set?«), når alle dens kort er skjult
+    document.querySelectorAll(ALLER_CAROUSEL).forEach(c => groups.push([c.closest(".dre-item") || c, c.querySelectorAll(".swiper-slide")]));
+  };
+  const SITE_GROUPS = {
+    eb(groups) {
       document.querySelectorAll(".dre-group").forEach(g => groups.push([g, g.querySelectorAll(".dre-item")]));
+      // Karrusellerne: hele blokken med overskrift – hele widgetten (den har en fast minimumshøjde), hvis den kun rummer
+      // denne karrusel
       document.querySelectorAll(".horizontal-container").forEach(hc => {
-        // Hele widgetten (den har en fast minimumshøjde), hvis den kun rummer denne karrusel
         const w = hc.closest("[id^='svelte-list-']");
         const g = w && w.querySelectorAll(".horizontal-container").length === 1 ? w : hc;
         groups.push([g, hc.querySelectorAll("a.list-item")]);
       });
       // Hele videolisten i højre kolonne, når alle dens kort er skjult
       document.querySelectorAll(EB_VIDEO_LIST).forEach(v => groups.push([v, v.querySelectorAll("a.video-card")]));
-    }
-    if (SITE === "bt") {
+    },
+    bt(groups) {
       // BT's podcast-række: hele rækken med overskriften "PODCAST", når alle podcast-kort er skjult
       const rows = new Set([...document.querySelectorAll(BT_PODCAST)].map(a => a.closest(BT_PODCAST_ROW)).filter(Boolean));
       rows.forEach(r => groups.push([r, [...r.querySelectorAll(BT_PODCAST)].map(cardRoot)]));
-    }
-    if (SITE === "seoghoer" || SITE === "billedbladet") {
-      // Hele video-karrusellen (med overskriften, fx »Fik du set?«), når alle dens kort er skjult
-      document.querySelectorAll(ALLER_CAROUSEL).forEach(c => groups.push([c.closest(".dre-item") || c, c.querySelectorAll(".swiper-slide")]));
-    }
-    if (SITE === "dr") {
+    },
+    seoghoer: allerCarousels,
+    billedbladet: allerCarousels,
+    dr(groups) {
       // DR: hele blokken "… lige nu"/"Seneste om …" med overskrift, når alle dens kort er skjult
       document.querySelectorAll(DR_MORE).forEach(b => groups.push([b, [...b.querySelectorAll("a.dre-teaser-title")].map(cardRoot)]));
-    }
-    if (JFM) {
+    },
+    jfm(groups) {
       // JFM-forsiderne: rækker (.splitblock) med kolonner, ét kort pr. blok. En tom kolonne skjules, og sidens
       // gitter (grid-auto-flow: column) lader de andre dele bredden. Er alle tomme, skjules rækken.
       // Kolonner med andet end kort (fx spil og widgets) bliver stående
@@ -529,12 +531,17 @@
       document.querySelectorAll(".carousel__item").forEach(i => groups.push([i, cardsIn(i)]));
       document.querySelectorAll(".carousel").forEach(c => groups.push([c, cardsIn(c)]));
     }
+  };
+  function updateGroups() {
+    const groups = [];
+    SITE_GROUPS[SITE]?.(groups);
     if (!groups.length && !hiddenGroups.size) return;
     groups.forEach(([g, items]) => {
       const all = items.length > 0 && [...items].every(i => i.getAttribute("data-unbait-hide") === "remove");
       if (all && !hiddenGroups.has(g)) { selfWrite(() => g.setAttribute("data-unbait-hide", "remove")); hiddenGroups.add(g); }
       else if (!all && hiddenGroups.has(g)) { selfWrite(() => g.removeAttribute("data-unbait-hide")); hiddenGroups.delete(g); }
-    });    syncCarouselSlides();
+    });
+    syncCarouselSlides();
   }
 
   // JFM's karrusel-script tæller pladserne ([data-carousel-item]) til pilene og bladringen, også de skjulte, og regner
@@ -869,7 +876,7 @@
   // headline: kortets overskrift (artiklens titel sendes kun med, hvis den siger mere end den)
   // info: fyldes med artiklens type (meningsindlæg/leder og forfattere), se pageGenre
   // lim: uddragets størrelse (EXCERPT_LIM, eller SUMMARY_LIM til et resume)
-  async function extractExcerpt(html, articleUrl, finalUrl = "", headline = "", info = {}, lim = EXCERPT_LIM) {
+  async function extractExcerpt(html, { articleUrl, finalUrl = "", headline = "", info = {}, lim = EXCERPT_LIM }) {
     const doc = new DOMParser().parseFromString(html, "text/html");
     // Siden skal være den artikel, vi bad om (ikke fx en login- eller forside efter omdirigering)
     const canonLink = doc.querySelector("link[rel='canonical']")?.href;
@@ -1271,7 +1278,7 @@
     try {
       const { html, finalUrl } = await loadArticle(url);
       if (!html) return "";
-      return tv2Entry ? tv2EntryPost(html, url) : tv2Live ? tv2LivePost(html, url, headline) : await extractExcerpt(html, url, finalUrl, headline, info, lim);
+      return tv2Entry ? tv2EntryPost(html, url) : tv2Live ? tv2LivePost(html, url, headline) : await extractExcerpt(html, { articleUrl: url, finalUrl, headline, info, lim });
     } catch { return ""; }
   }
 
@@ -1731,35 +1738,36 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   // ---------------------------------------------------------------------
   // Find overskrifter, og hold øje med genbrugte nyhedskort
   // ---------------------------------------------------------------------
-  function selector() {
-    // Se og Hørs undersider (/kendte, /nyheder/viralt …) har små kort med billede, mærkat og overskrift:
-    // <article><a href><…><h2>
-    // Også titlerne i Se og Hørs og Billed-Bladets video-karruseller (ALLER_SLIDE_TITLE)
-    if (SITE === "seoghoer") return ".dre-item__title, article > a[href] h2, " + ALLER_SLIDE_TITLE;
-    if (SITE === "billedbladet") return ".dre-item__title, " + ALLER_SLIDE_TITLE;
+  // Overskrifterne pr. side (CSS-selektor). Beregnes én gang; sider uden egen post (TV 2) bruger ".tc_heading"
+  const TEASER_HEADLINES = 'a[class*="TeaserLink"] h1, a[class*="TeaserLink"] h2, a[class*="TeaserLink"] h3, a[class*="TeaserLink"] [class*="itle"], a[class*="TeaserLink"]';
+  const HEADLINE_SELECTORS = {
     // Også EB's sektionsliste (/nyheder/ …) og videolisten på artikelsiderne
-    if (SITE === "eb") return ".dre-item__title, " + EB_LIST_ITEM + " h2.article-title, " + EB_VIDEO_CARD + " .video-clip-title";
-    if (DRE_SITE) return ".dre-item__title";
-    if (TEASER_SITE) return 'a[class*="TeaserLink"] h1, a[class*="TeaserLink"] h2, a[class*="TeaserLink"] h3, a[class*="TeaserLink"] [class*="itle"], a[class*="TeaserLink"]';
-    // De øvrige sider
+    eb: ".dre-item__title, " + EB_LIST_ITEM + " h2.article-title, " + EB_VIDEO_CARD + " .video-clip-title",
+    // Se og Hørs undersider (/kendte, /nyheder/viralt …) har små kort med billede, mærkat og overskrift:
+    // <article><a href><…><h2>. Også titlerne i Se og Hørs og Billed-Bladets video-karruseller (ALLER_SLIDE_TITLE)
+    seoghoer: ".dre-item__title, article > a[href] h2, " + ALLER_SLIDE_TITLE,
+    billedbladet: ".dre-item__title, " + ALLER_SLIDE_TITLE,
+    bt: TEASER_HEADLINES,
+    berlingske: TEASER_HEADLINES,
     // DR's blok "Mere fra dr.dk" på artikelsiderne ("Indland lige nu", "Sport lige nu", "Seneste om kultur" …)
     // har a.dre-teaser-title i #hydra-more-news, ikke hydra-klasserne
-    if (SITE === "dr") return "a.hydra-card-title, a.hydra-teaser-title, #hydra-more-news a.dre-teaser-title";
-    if (SITE === "politiken") return 'a[href*="/art"] :is(h1, h2, h3, h4, h5)';
+    dr: "a.hydra-card-title, a.hydra-teaser-title, #hydra-more-news a.dre-teaser-title",
+    politiken: 'a[href*="/art"] :is(h1, h2, h3, h4, h5)',
     // JP's nye design – kortet er en <article> med et tomt link som lag over hele kortet og
     // overskriften ved siden af linket. Nyhedsoverblikket øverst har stadig overskriften inde i linket.
-    if (SITE === "jp") return 'a[href*="/ECE"] :is(h1, h2, h3, h4), article:has(> a[href*="/ECE"]) :is(h1, h2, h3, h4)';
-    if (SITE === "avisen") return "a.FrontpageBox .Header";
+    jp: 'a[href*="/ECE"] :is(h1, h2, h3, h4), article:has(> a[href*="/ECE"]) :is(h1, h2, h3, h4)',
+    avisen: "a.FrontpageBox .Header",
     // JFM: forsidekort, boksen »Mest læste« og »Læs også« i artiklerne (h3.related-article__title i
     // a.related-article__link i article.related-article; boksen sættes ind af sidens script efter indlæsningen)
-    if (JFM) return ".teaser__title, .list-article__title, .related-article__title";
-    // Y.dk – kun kort med et link (om overskriften eller som lag over kortet), ikke artikelsidens egen overskrift
+    jfm: ".teaser__title, .list-article__title, .related-article__title",
+    // Y.dk – kun kort med et link (om overskriften eller som lag over kortet), ikke artikelsidens egen overskrift.
     // Også de grå tekstkort uden billede (article.bg-surface-toggle), hvor overskriften står i et <p>.
     // Kun de grå kort – <p> i andre kort er underrubrikker
-    if (YDK) return "article:has(> a[href]) :is(h1, h2, h3), a[href] :is(h1, h2, h3), article.bg-surface-toggle:has(> a[href]) > p";
-    if (SITE === "nyheder24") return ".post-card .post-heading, a.recent-news-slider__item span.text-body-text";
-    return ".tc_heading";
-  }
+    y: "article:has(> a[href]) :is(h1, h2, h3), a[href] :is(h1, h2, h3), article.bg-surface-toggle:has(> a[href]) > p",
+    nyheder24: ".post-card .post-heading, a.recent-news-slider__item span.text-body-text"
+  };
+  const HEADLINE_SELECTOR = HEADLINE_SELECTORS[SITE] || ".tc_heading";
+  const selector = () => HEADLINE_SELECTOR;
 
   // Er et kendt kort blevet genbrugt til en anden artikel eller tekst af siden selv?
   function checkReuse(el) {
