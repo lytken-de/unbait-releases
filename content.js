@@ -594,8 +594,6 @@
     if (!c) return;
     if (!c.nodes) c.nodes = [...el.childNodes];
     inserted.set(el, text);
-    const rect = el.getBoundingClientRect();
-    const boxW = rect.width, boxH = rect.height;
 
     // Find det element, der bærer teksten (største skrift) og kopier dets stil
     let src = el, maxFont = parseFloat(getComputedStyle(el).fontSize) || 16;
@@ -606,6 +604,10 @@
       if (f > maxFont || src === el) { maxFont = Math.max(f, maxFont); src = n; }
     });
     const cs = getComputedStyle(src);
+    // Kortets størrelse bruges kun til at skrumpe store overskrifter; den måles kun dér (målingen kan tvinge browseren
+    // til at beregne layoutet), og før teksten skiftes
+    const rect = maxFont > KEEP_SIZE_MAX ? el.getBoundingClientRect() : null;
+    const boxW = rect?.width || 0, boxH = rect?.height || 0;
     const copy = ["fontFamily", "fontWeight", "fontStyle", "fontStretch", "color", "textTransform",
       "letterSpacing", "textShadow", "webkitTextStrokeWidth", "webkitTextStrokeColor", "textAlign"];
     const saved = {};
@@ -1129,21 +1131,35 @@
     return post ? tv2PostText(post) : "";
   }
 
-  // Artikel på samme domæne som siden hentes direkte (højst ARTICLE_TIMEOUT_MS, højst ARTICLE_MAX_CHARS tegn);
-  // finalUrl = adressen efter en omdirigering. Fejler hentningen, kastes fejlen videre til getContext (fetchWithTimeout i shared.js)
-  async function fetchSameOrigin(url) {
+  // Artikel på samme domæne som siden hentes direkte (højst ARTICLE_TIMEOUT_MS, højst ARTICLE_MAX_CHARS tegn efter
+  // trimHtml); finalUrl = adressen efter en omdirigering. Fejler hentningen, kastes fejlen videre (fetchWithTimeout i
+  // shared.js). keepScripts: Se og Hørs liveblog skal bruge sidens Nuxt-data, som står i et script
+  async function fetchSameOrigin(url, keepScripts = false) {
     const { res, raw } = await fetchWithTimeout(url, { credentials: "include" }, ARTICLE_TIMEOUT_MS);
     if (!res.ok) return { html: "", finalUrl: "" };
-    return { html: raw.slice(0, ARTICLE_MAX_CHARS), finalUrl: res.redirected ? res.url : "" };
+    return { html: (keepScripts ? raw : trimHtml(raw)).slice(0, ARTICLE_MAX_CHARS), finalUrl: res.redirected ? res.url : "" };
   }
 
-  // HTML fra en artikeladresse: samme domæne hentes direkte, et andet via baggrunden (som kun
-  // tillader de sider, udvidelsen kender). Returnerer kun HTML'en (uden finalUrl).
-  async function fetchHtml(url) {
-    if (new URL(url, location.href).origin === location.origin) return (await fetchSameOrigin(url)).html;
-    const r = await withTimeout(chrome.runtime.sendMessage({ action: "fetchArticle", url }), ARTICLE_MSG_TIMEOUT_MS, null);
-    return r?.html || "";
+  // Artiklens HTML ({ html, finalUrl }): samme domæne hentes direkte, et andet via baggrunden (som kun tillader de sider,
+  // udvidelsen kender). Huskes et par minutter pr. adresse, så samme artikel i flere kort (fx topkort og »Mest læste«)
+  // og et resume bagefter kun giver én hentning. En mislykket hentning huskes ikke
+  const HTML_MEMO_MS = 5 * 60000, HTML_MEMO_MAX = 60;
+  const htmlMemo = new Map();   // adresse -> { at, p }
+  function loadArticle(url) {
+    const now = Date.now(), hit = htmlMemo.get(url);
+    if (hit && now - hit.at < HTML_MEMO_MS) return hit.p;
+    const entry = { at: now };
+    const forget = () => { if (htmlMemo.get(url) === entry) htmlMemo.delete(url); };
+    entry.p = (new URL(url, location.href).origin === location.origin ? fetchSameOrigin(url)
+      : withTimeout(chrome.runtime.sendMessage({ action: "fetchArticle", url }), ARTICLE_MSG_TIMEOUT_MS, null)
+        .then(r => ({ html: r?.html || "", finalUrl: r?.finalUrl || "" })))
+      .then(r => { if (!r.html) forget(); return r; }, (e) => { forget(); throw e; });
+    htmlMemo.delete(url); htmlMemo.set(url, entry);
+    if (htmlMemo.size > HTML_MEMO_MAX) htmlMemo.delete(htmlMemo.keys().next().value);   // den ældste
+    return entry.p;
   }
+  // Kun HTML'en (uden finalUrl)
+  async function fetchHtml(url) { return (await loadArticle(url)).html; }
 
   // JFM-medier: brødteksten står ikke i sideskallen (.article__parts er tom). Zephr henter den efter
   // indlæsningen fra data-load-async-url. Vi henter den KUN, når siden selv oplyser, at artiklen er
@@ -1243,7 +1259,7 @@
     if (lcPost) {
       try {
         if (new URL(url, location.href).origin !== location.origin) return "";
-        const { html } = await fetchSameOrigin(url);
+        const { html } = await fetchSameOrigin(url, true);
         return await liveCenterContext(html, lcPost);   // ingen generisk liveblog-tekst
       } catch { return ""; }
     }
@@ -1253,13 +1269,7 @@
     // Kun hele led i stien (/tv/, /video, /live?…), så fx /tv-2-erkender-fejl… ikke rammes
     if (!tv2Live && /\/(live|video|play|tv)(\/|$|[?#])|play\.tv2\.dk/i.test(url)) return "";
     try {
-      let html = "", finalUrl = "";
-      if (new URL(url).origin === location.origin) {
-        ({ html, finalUrl } = await fetchSameOrigin(url));
-      } else {
-        const r = await withTimeout(chrome.runtime.sendMessage({ action: "fetchArticle", url }), ARTICLE_MSG_TIMEOUT_MS, null);
-        html = r?.html || ""; finalUrl = r?.finalUrl || "";
-      }
+      const { html, finalUrl } = await loadArticle(url);
       if (!html) return "";
       return tv2Entry ? tv2EntryPost(html, url) : tv2Live ? tv2LivePost(html, url, headline) : await extractExcerpt(html, url, finalUrl, headline, info, lim);
     } catch { return ""; }
@@ -1306,14 +1316,15 @@
     timers.add(t);
   }
 
+  // Køen tages i rækkefølge efter afstand til skærmen. Afstanden måles kun igen, når siden er rullet; ellers måles kun nye
+  // opgaver (getBoundingClientRect kan tvinge browseren til at beregne layoutet, og pump kører efter hver færdig opgave)
   function pump() {
+    if (!enabled || running >= MAX_PARALLEL || !pending.length) return;
+    const y = window.scrollY;
+    for (const job of pending) if (job.distY !== y) { job.dist = distanceToViewport(job.el); job.distY = y; }
+    pending.sort((a, b) => a.dist - b.dist);
     while (enabled && running < MAX_PARALLEL && pending.length) {
-      let bi = 0, bd = Infinity;
-      for (let i = 0; i < pending.length; i++) {
-        const d = distanceToViewport(pending[i].el);
-        if (d < bd) { bd = d; bi = i; }
-      }
-      const job = pending.splice(bi, 1)[0];
+      const job = pending.shift();
       if (!alive(job)) continue;
       running++;
       runJob(job).finally(() => { running--; updateStatus(); pump(); });
@@ -1618,7 +1629,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     c.jobId = null;
     if (!res || res.off) { el.dataset.unbait = "error"; if (!res) { failCount++; lastError = "intet svar"; } return; }
     if (res.error) {
-      if (!res.error.includes("slukket")) { failCount++; lastError = res.error; }
+      if (res.code !== "off") { failCount++; lastError = res.error; }   // slukket er ikke en fejl
       el.dataset.unbait = "error";
       return;
     }
@@ -1641,7 +1652,9 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   async function runJob(job) {
     const { el } = job;
     const c = cards.get(el);
-    const jobId = crypto.randomUUID(); // unikt på tværs af faner (R03)
+    // Unikt på tværs af faner (R03). Samme id ved genforsøg efter en timeout: baggrunden arbejder videre, og det nye
+    // spørgsmål kobler sig på kaldet, der er i gang (det betalte kald smides ikke væk, og opgaven kommer ikke bagerst i køen)
+    const jobId = job.jobId ??= crypto.randomUUID();
     c.jobId = jobId;
     try {
       const context = await fetchContext(el, c, () => alive(job));
@@ -1658,12 +1671,13 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
       const res = await requestRewrite(c, context, jobId);
       if (!alive(job)) return;
       if (res && res.timeout) {
-        chrome.runtime.sendMessage({ action: "cancelJob", jobId }).catch(() => {});   // opgaven kan være færdig
         if ((job.timeouts || 0) < 2) {
           job.timeouts = (job.timeouts || 0) + 1;
           later(() => { if (alive(job)) { pending.push(job); updateStatus(); pump(); } }, RETRY_WAIT_MS);
           return;
         }
+        // Fanen giver op: først nu stoppes opgaven i baggrunden
+        chrome.runtime.sendMessage({ action: "cancelJob", jobId }).catch(() => {});   // opgaven kan være færdig
         applyResult(job, { error: "AI svarede ikke i tide" });
         return;
       }
@@ -1865,6 +1879,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     pending.length = 0;
     timers.forEach(clearTimeout); timers.clear();
     io.disconnect(); waiting.clear();
+    htmlMemo.clear();                      // tændes igen: artiklerne hentes forfra
     unhideAll();                           // slukket: alt vises igen
     ebWallpaperFix(false);
     for (const el of [...tracked]) resetCard(el, true);
@@ -1923,12 +1938,16 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     checkPath();                     // DR skifter side uden genindlæsning
     restoreOwn();
     if (!enabled) return;
+    // Ændret tekst tæller kun i en overskrift (kendt eller kandidat): et ur, en ticker eller »for 3 min. siden« uden for
+    // overskrifterne giver hverken tjek eller scanning. Nye og fjernede elementer tæller altid (nye kort)
+    const headSel = selector() + ", [data-unbait]";
+    const inHeadline = (t) => !!t?.closest?.(headSel);
     const relevant = mutations.some(m => {
       const t = m.target.nodeType === 1 ? m.target : m.target.parentElement;
       if (t?.closest?.("#unbait-status, #unbait-style")) return false;
       if (m.type === "attributes") return true;          // fx et link, der får ny href
-      if (m.type === "characterData") return true;       // tekst ændret direkte i en tekstnode
-      return ![...m.addedNodes, ...m.removedNodes].every(n => n.nodeType === 1 && n.matches?.("#unbait-status, #unbait-style"));
+      if (m.type === "characterData") return inHeadline(t);
+      return [...m.addedNodes, ...m.removedNodes].some(n => n.nodeType === 1 ? !n.matches?.("#unbait-status, #unbait-style") : inHeadline(t));
     });
     if (!relevant) return;
     // Berørte kort tjekkes med det samme, så et forældet svar ikke kan nå at blive indsat;
