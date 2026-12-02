@@ -56,7 +56,11 @@ const MAX_WORDS_FIRST = 17, MAX_WORDS_RETRY = 20, WORDS_MIN = 5, WORDS_MAX = 40;
 //   modelName     navnet i listen »Model«
 //   models        modelliste: { id, name, paid?, prices? } (OpenAI, Groq og OpenRouter; andre har én fast model)
 //   url + body    OpenAI-kompatible kald: adressen og felterne ud over model og beskeder, i den rækkefølge de sendes.
-//                 Anthropic, Gemini og Chromes indbyggede AI har ingen url – de bygges særskilt i callAI.
+//   format        kaldets og svarets form (API_FORMATS i baggrunden): "anthropic", "gemini"; med url "chat" (OpenAI-
+//                 kompatibel). Chromes indbyggede AI har ingen form – den kaldes lokalt
+//   thinkTags     tænkningen kan stå i selve svaret (<think>…</think>) og fjernes (Kilo Code, Ollama)
+//   cacheHitField feltet i usage med tokens fra udbyderens cache, hvis det ikke er prompt_tokens_details.cached_tokens
+//   errorIn200    udbyderen kan sende en fejl i et svar med status 200 ({"error": {"code": …}} uden choices)
 //   keyless       true = kræver ingen API-nøgle (Chromes indbyggede AI, Kilo uden nøgle, Ollama)
 //   keyPlaceholder, keyFamily   nøglefeltets pladsholder og nøglens kendetegn (indstillingssiden)
 //   group         to interne udbydere i samme punkt i »AI-udbyder« (gemini/gemini_free, kilo/kilo_key)
@@ -98,13 +102,13 @@ const PROVIDERS = {
       { id: "gpt-5-nano", name: "GPT-5 nano", prices: { in: 0.05, cache: 0.005, out: 0.40 } }
     ],
     url: "https://api.openai.com/v1/chat/completions", body: () => ({ max_completion_tokens: 2000, reasoning_effort: "none", temperature: 0.3 }) },
-  anthropic: { name: "Anthropic/Claude", model: "claude-haiku-5-5", modelName: "Claude Haiku 5.5", keyPlaceholder: "sk-ant-…", keyFamily: "anthropic",
+  anthropic: { name: "Anthropic/Claude", model: "claude-haiku-5-5", modelName: "Claude Haiku 5.5", keyPlaceholder: "sk-ant-…", keyFamily: "anthropic", format: "anthropic",
     prices: { in: 0.10, cacheWrite: 0.125, cache: 0.01, out: 0.50 } },
   // Gemini: de to modeller er to udbydere med hver sin nøgle og grænse
-  gemini: { name: "Google Gemini", model: "gemini-flash-latest", modelName: "Gemini Flash Latest", group: "gemini", keyPlaceholder: "AIza…", keyFamily: "google",
+  gemini: { name: "Google Gemini", model: "gemini-flash-latest", modelName: "Gemini Flash Latest", group: "gemini", keyPlaceholder: "AIza…", keyFamily: "google", format: "gemini",
     prices: { in: 0.75, cache: 0.075, out: 3.75 } },
   gemini_free: { name: "Google Gemini", model: "gemini-3.5-flash-lite", modelName: "Gemini 3.5 Flash Lite (free tier - for development purposes only)",
-    group: "gemini", keyPlaceholder: "AIza…", keyFamily: "google",
+    group: "gemini", keyPlaceholder: "AIza…", keyFamily: "google", format: "gemini",
     tier: { limitsKey: "freeLimits", usageKey: "freeUsage", defaults: DEFAULT_FREE_LIMITS, day: pacificDay,
       dayMsg: (n) => `Dagens gratis Gemini-grænse er nået (${n} forespørgsler) – nulstilles ca. kl. 9` },
     hint: "unbAIt DK's egne grænser for gratis-niveauet. Tjek dine faktiske grænser i Google AI Studio." },
@@ -112,6 +116,7 @@ const PROVIDERS = {
   // Dobbelt pris i DeepSeeks dyre tidsrum (isDeepseekPeak)
   deepseek: { name: "DeepSeek", model: "deepseek-flash", modelName: "DeepSeek-V4.1-Flash-1017", keyPlaceholder: "sk-…", keyFamily: "sk",
     url: "https://api.deepseek.com/chat/completions", body: () => ({ thinking: { type: "disabled" }, max_tokens: 300, temperature: 0.3 }),
+    cacheHitField: "prompt_cache_hit_tokens",
     prices: { in: 0.15, cache: 0.003, out: 0.60 } },
   // Groq: OpenAI-kompatibelt API, gratis niveau. GPT-OSS kan ikke slå tænkningen helt fra – "low" er det
   // mindste, og tænkningen sendes ikke med tilbage (include_reasoning: false). Qwen kan slå den fra ("none"), uden include_reasoning.
@@ -159,6 +164,7 @@ const PROVIDERS = {
         body: { provider: { only: ["mistral/eu"], allow_fallbacks: false } } }
     ],
     // Modellens egne felter (body i listen) erstatter standardfelterne
+    errorIn200: true,
     url: "https://openrouter.ai/api/v1/chat/completions", body: (model) => ({ max_tokens: 300, temperature: 0.3, reasoning: { effort: "none" },
       ...PROVIDERS.openrouter.models.find(m => m.id === model)?.body }),
     tier: { limitsKey: "openrouterLimits", usageKey: "openrouterUsage", defaults: { rpm: 20, rpd: 50 }, day: utcDay,
@@ -168,11 +174,11 @@ const PROVIDERS = {
   // Auto Free vælger selv en gratis model, evt. en tænkende, så der er plads til tænkningen (max_tokens 4000); den fjernes fra
   // svaret. kilo_key er samme model med brugerens gratis Kilo-konto (ca. 280–300 kald i timen) – egen udbyder, så nøgle
   // og forbrug er for sig. Kilo har kun en grænse pr. time (rph), hver variant med sin egen tæller. Nøglernes format kendes ikke.
-  kilo: { name: "Kilo Code", model: "kilo-auto/free", modelName: "Kilo Auto (free) · uden nøgle", group: "kilo", keyless: true,
+  kilo: { name: "Kilo Code", model: "kilo-auto/free", modelName: "Kilo Auto (free) · uden nøgle", group: "kilo", keyless: true, thinkTags: true,
     url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", body: () => ({ max_tokens: 4000, temperature: 0.3 }),
     tier: { limitsKey: "kiloLimits", usageKey: "kiloUsage", defaults: { rph: 90 }, day: utcDay, hourMsg: KILO_HOUR_MSG },
     hint: "unbAIt DK's egen grænse. Kilo tillader ca. 100 kald i timen uden nøgle." },
-  kilo_key: { name: "Kilo Code", model: "kilo-auto/free", modelName: "Kilo Auto (free) · med nøgle", group: "kilo", keyPlaceholder: "Din Kilo-nøgle",
+  kilo_key: { name: "Kilo Code", model: "kilo-auto/free", modelName: "Kilo Auto (free) · med nøgle", group: "kilo", keyPlaceholder: "Din Kilo-nøgle", thinkTags: true,
     url: "https://ai-gateway.kilo.ai/api/v1/chat/completions", body: () => ({ max_tokens: 4000, temperature: 0.3 }),
     tier: { limitsKey: "kiloKeyLimits", usageKey: "kiloKeyUsage", defaults: { rph: 250 }, day: utcDay, hourMsg: KILO_HOUR_MSG },
     hint: "unbAIt DK's egen grænse. Kilo tillader ca. 300 kald i timen med en gratis konto." },
@@ -180,7 +186,7 @@ const PROVIDERS = {
   // (indstillingen ollamaModel). Tænkningen slås fra (reasoning_effort "none"; docs.ollama.com/api/openai-compatibility:
   // »"none" requests false« for modeller, der kan slå den fra – GPT-OSS kan ikke og tænker lidt). Ingen gratis-grænser og
   // ikke i puljen; ét kald ad gangen (baggrunden).
-  ollama: { name: "Ollama (lokal)", model: "", modelName: "Ingen model valgt", keyless: true,
+  ollama: { name: "Ollama (lokal)", model: "", modelName: "Ingen model valgt", keyless: true, thinkTags: true,
     url: OLLAMA_URL + "/v1/chat/completions", body: () => ({ max_tokens: 2000, temperature: 0.3, reasoning_effort: "none", stream: false }) },
   // Chromes indbyggede model (Prompt API / Gemini Nano) – kører lokalt, ingen nøgle, intet sendes ud af huset
   chrome_local: { name: "Chrome indbygget AI", model: "gemini-nano", modelName: "Gemini Nano i Chrome (lokalt, eksperimentel)", keyless: true }
