@@ -264,7 +264,7 @@ function modelHealthState(health, p, model, now = Date.now()) {
 }
 
 // Skjul indhold: standardværdierne i storage.sync
-const HIDE_DEFAULTS = { hideCats: [], hidePlus: false, hideAds: false, hideAdsAvisen: false, hideAdsAller: false, skipReelAds: false, hideGames: false, hideWords: "", hideMode: "remove" };
+const HIDE_DEFAULTS = { hideCats: [], hidePlus: false, hideAds: false, hideAdsAvisen: false, hideAdsAller: false, skipReelAds: false, hideGames: false, hideDirekteSport: false, hideWords: "", hideMode: "remove" };
 
 // Resume ved AI-ikonet (sync summaryMode): fra, artiklens uddrag (standard), AI-resume i samme kald som overskriften,
 // eller AI-resume i et eget kald, når brugeren beder om det. Ukendte værdier giver standardvalget
