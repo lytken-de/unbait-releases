@@ -301,7 +301,9 @@
   }
   // TV 2's korte videoer (fx tv2.dk/penge/reel/…) har hverken uddrag eller brugbar tekst og sendes ikke til AI'en
   const isTv2Reel = (url) => urlIs(url, /(^|\.)tv2\.dk$/, /(^|\/)reels?\//);
-  const noAI = (url) => isBtReel(url) || isBtGame(url) || isTv2Reel(url) || isNewSiteSkip(url);
+  // TV 2 Play (play.tv2.dk) er programtitler, ikke nyheder; siden hentes ikke, så AI'en har intet at gå efter
+  const isTv2Play = (url) => urlIs(url, /^play\.tv2\.dk$/, /^/);
+  const noAI = (url) => isBtReel(url) || isBtGame(url) || isTv2Reel(url) || isTv2Play(url) || isNewSiteSkip(url);
   // Avisen.dk's annoncer (kort med klassen Category-advertorial, "Annonce …") sendes heller ikke til AI'en
   // Heller ikke boksen "Forbrugerguides" (Category-forbrugerguides), der også er annoncer
   const AVISEN_ADS = ".Category-advertorial, .Category-forbrugerguides";
@@ -319,8 +321,12 @@
   const noAIEl = (el) => { const u = findArticleUrl(el); return !u || noAI(u) || (SITE === "avisen" && !!el.closest(AVISEN_ADS)) || isAllerAd(el, u); };
   // Avisen.dk's boks "Partnerlinks" har ingen overskrifter; den skjules for sig
   const AVISEN_PARTNER = ".page_SponsoredLinksFP";
+  // JFM: DirekteSport-boksene (»Kommer på DirekteSport« med kampe og »DirekteSport« med sportsartikler) har samme
+  // ramme. Kampkortene (h3.video-teaser__title) rammes ikke af JFM-selektoren og sendes aldrig til AI'en
+  const JFM_DIREKTESPORT = ".splitblock-theme--jfmplay";
+  const jfmSportBoxes = () => [...document.querySelectorAll(JFM_DIREKTESPORT)].map(b => b.parentElement?.closest(".block") || b);
 
-  let hideCfg = { cats: [], plus: false, ads: false, adsAvisen: false, adsAller: false, games: false, words: [], mode: "remove" };
+  let hideCfg = { cats: [], plus: false, ads: false, adsAvisen: false, adsAller: false, games: false, direkteSport: false, words: [], mode: "remove" };
   const hiddenRoots = new Map();   // kort -> pladsholder (eller null)
   const hiddenGroups = new Set();  // EB-grupper og BT's podcast-række, hvor alle kort er skjult
   const revealed = new WeakSet();  // kort, brugeren selv har klikket frem
@@ -348,11 +354,11 @@
   async function loadHideCfg() {
     try {
       const s = await chrome.storage.sync.get(HIDE_DEFAULTS);   // standardværdierne står i shared.js
-      hideCfg = { cats: Array.isArray(s.hideCats) ? s.hideCats : [], plus: !!s.hidePlus, ads: !!s.hideAds, adsAvisen: !!s.hideAdsAvisen, adsAller: !!s.hideAdsAller, games: !!s.hideGames,
+      hideCfg = { cats: Array.isArray(s.hideCats) ? s.hideCats : [], plus: !!s.hidePlus, ads: !!s.hideAds, adsAvisen: !!s.hideAdsAvisen, adsAller: !!s.hideAdsAller, games: !!s.hideGames, direkteSport: !!s.hideDirekteSport,
         words: parseWords(s.hideWords), mode: s.hideMode === "dim" ? "dim" : "remove" };
     } catch {}
   }
-  const hideActive = () => hideCfg.cats.length > 0 || hideCfg.plus || hideCfg.ads || hideCfg.adsAvisen || hideCfg.adsAller || hideCfg.games || hideCfg.words.length > 0;
+  const hideActive = () => hideCfg.cats.length > 0 || hideCfg.plus || hideCfg.ads || hideCfg.adsAvisen || hideCfg.adsAller || hideCfg.games || hideCfg.direkteSport || hideCfg.words.length > 0;
 
   function cardRoot(el) {
     if (SITE === "bt" && el.matches(BT_PODCAST)) return el.closest(BT_PODCAST_ITEM) || el;
@@ -1850,6 +1856,8 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
       decided.set(box, hideActive() && hideCfg.plus && !revealed.has(box) ? "Ekstra Bladet+" : "");
     if (SITE === "avisen") for (const box of document.querySelectorAll(AVISEN_PARTNER))
       decided.set(box, hideActive() && hideCfg.adsAvisen && !revealed.has(box) ? "Annonce" : "");
+    if (JFM) for (const box of jfmSportBoxes())
+      decided.set(box, hideActive() && hideCfg.direkteSport && !revealed.has(box) ? "DirekteSport" : "");
     for (const [root, reason] of decided) {
       if (reason) hideRoot(root, reason);
       else if (hiddenRoots.has(root)) unhideRoot(root);

@@ -1,5 +1,5 @@
 {
-  "version": "2.16",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.16-chrome.zip",
-  "notes": "Oprydning i koden uden synlige ændringer: udvidelsen virker som før. Baggrunden er nu delt i flere filer, så hent hele mappen eller zip'en på ny i stedet for at kopiere enkelte filer."
+  "version": "2.17",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.17-chrome.zip",
+  "notes": "Links til TV 2 Play omskrives ikke længere. Nyt punkt under Skjul indhold: »DirekteSport-boksene« på JFM-medierne. »Annoncer« hedder nu »Annonceartikler«."
 }
