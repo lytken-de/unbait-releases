@@ -1,5 +1,5 @@
 {
-  "version": "2.17",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.17-chrome.zip",
-  "notes": "Links til TV 2 Play omskrives ikke længere. Nyt punkt under Skjul indhold: »DirekteSport-boksene« på JFM-medierne. »Annoncer« hedder nu »Annonceartikler«."
+  "version": "2.18",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.18-chrome.zip",
+  "notes": "Bedre omskrivninger på Billed-Bladet og Se og Hør: AI'en får nu artiklens brødtekst med, ikke kun den korte beskrivelse. Artikler i Billed-Bladets TV-sektion får også uddrag."
 }
