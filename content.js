@@ -873,6 +873,9 @@
   };
   const GENERIC_BODY = ["[itemprop='articleBody']", "[class*='article-body']", "[class*='ArticleBody']", "[class*='articleBody']",
     "[class*='article__body']", "[class*='bodytext']", "[class*='article-content']", "article"];
+  // Se og Hør og Billed-Bladet deler brødteksten i flere .wysiwyg-blokke (mellem billeder og annoncer); alle bruges.
+  // På en betalt artikel sender serveren kun den åbne indledning, medmindre brugeren selv har adgang.
+  const BODY_ALL = { seoghoer: ".wysiwyg", billedbladet: ".wysiwyg" };
   const NOT_BODY = "aside, nav, footer, figure, figcaption, [class*='related'], [class*='relateret'], [class*='teaser'], [class*='Teaser'], [class*='recommend'], [class*='anbefal'], [class*='list'], [class*='paywall'], [class*='newsletter'], [class*='nyhedsbrev']";
 
   // En kort tekst, der kun henviser til en video (»Se hele videoen på … YouTube-kanal her«), siger intet om historien
@@ -956,9 +959,11 @@
         const jfm = await jfmAsyncBody(doc, articleUrl);
         for (const p of jfm.split("\n")) { if (parts.join(" ").length < lim.max) add(p); }
       }
-      let body = null;
-      for (const sel of BODY_SELECTORS[SITE] || GENERIC_BODY) { body = doc.querySelector(sel); if (body) break; }
-      body?.querySelectorAll("p").forEach(p => {
+      let bodies = BODY_ALL[SITE] ? [...doc.querySelectorAll(BODY_ALL[SITE])] : [];
+      if (!bodies.length) {
+        for (const sel of BODY_SELECTORS[SITE] || GENERIC_BODY) { const b = doc.querySelector(sel); if (b) { bodies = [b]; break; } }
+      }
+      for (const body of bodies) body.querySelectorAll("p").forEach(p => {
         if (p.closest(NOT_BODY)) return;
         if (parts.join(" ").length < lim.max) add(p.textContent);
       });
@@ -1279,8 +1284,9 @@
     // TV 2's live-sider på alle *.tv2.dk: et bestemt indlæg (?entry=) eller hele liveblog'en
     const tv2Live = TV2_LIVE.test(url);
     const tv2Entry = tv2Live && (() => { try { return new URL(url).searchParams.has("entry"); } catch { return false; } })();
-    // Kun hele led i stien (/tv/, /video, /live?…), så fx /tv-2-erkender-fejl… ikke rammes
-    if (!tv2Live && /\/(live|video|play|tv)(\/|$|[?#])|play\.tv2\.dk/i.test(url)) return "";
+    // Video- og live-sider uden tekst: kun hele led i stien (/video, /live?…), så fx /live-musik-… ikke rammes.
+    // /tv/ er ikke med: Billed-Bladets TV-sektion (/kendte/danmark/tv/…) er almindelige artikler
+    if (!tv2Live && /\/(live|video|play)(\/|$|[?#])|play\.tv2\.dk/i.test(url)) return "";
     try {
       const { html, finalUrl } = await loadArticle(url);
       if (!html) return "";
