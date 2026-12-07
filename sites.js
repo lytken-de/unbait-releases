@@ -10,6 +10,7 @@ const UNBAIT_SITES = [
   { id: "bt", name: "B.T.", group: "tabloid", matches: ["*://*.bt.dk/*"], builtin: true },
   { id: "seoghoer", name: "Se og Hør", group: "tabloid", matches: ["*://*.seoghoer.dk/*"] },
   { id: "billedbladet", name: "Billed-Bladet", group: "tabloid", matches: ["*://*.billedbladet.dk/*"] },
+  { id: "altdk", name: "Alt.dk", group: "tabloid", matches: ["*://*.alt.dk/*"] },
   { id: "tv2", name: "TV 2", group: "nyheder", matches: ["*://*.tv2.dk/*"], builtin: true },
   { id: "dr", name: "DR", group: "nyheder", matches: ["*://*.dr.dk/*"] },
   { id: "avisen", name: "Avisen.dk", group: "nyheder", matches: ["*://*.avisen.dk/*"] },

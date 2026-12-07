@@ -12,6 +12,8 @@
   const JFM = SITE === "jfm";
   // Y.dk – emnerne under Skjul indhold gælder ikke (kun egne ord), som JFM-medier
   const YDK = SITE === "y";
+  // Alt.dk: kortene er <article> med et link om billede og overskrift (h2.headline)
+  const ALTDK = SITE === "altdk";
   // DR's TV- og lydsider (dr.dk/tv/ og dr.dk/lyd/): her er unbAIt DK ikke aktiv – ingen omskrivning,
   // intet skjult og ingen statusboks. Tjekkes igen, når siden skifter adresse uden genindlæsning
   // DR TV ligger nu på /drtv/ (/tv/ sender videre dertil), så /tv er erstattet af /drtv
@@ -216,10 +218,11 @@
   // adressen; der bruges kortets klasse (Category-krimi osv., se AVISEN_CATS).
   const hostRe = (d) => new RegExp(`(^|\\.)${d.replace(/\./g, "\\.")}$`);
   const H_DR = hostRe("dr.dk"), H_POL = hostRe("politiken.dk"), H_BER = hostRe("berlingske.dk"), H_JP = hostRe("jyllands-posten.dk"),
-    H_N24 = hostRe("nyheder24.dk"), H_SH = hostRe("seoghoer.dk"), H_BB = hostRe("billedbladet.dk");
+    H_N24 = hostRe("nyheder24.dk"), H_SH = hostRe("seoghoer.dk"), H_BB = hostRe("billedbladet.dk"), H_ALT = hostRe("alt.dk");
   const ANY_REEL = /\/reels?\//;
   HIDE_RULES.sport.push([H_DR, /^\/sporten\//], [H_POL, /^\/sport\//], [H_BER, /^\/sport\//], [H_JP, /^\/sport\//], [H_SH, /^\/sport\//], [H_N24, /^\/sport\//]);
-  HIDE_RULES.underholdning.push([H_SH, /^\/(kendte|reality|hollywood|kongelige)\//], [H_BB, /^\/(kendte|kongelige)\//], [H_N24, /^\/(kendte|kongehuset)\//]);
+  HIDE_RULES.underholdning.push([H_SH, /^\/(kendte|reality|hollywood|kongelige)\//], [H_BB, /^\/(kendte|kongelige)\//], [H_N24, /^\/(kendte|kongehuset)\//],
+    [H_ALT, /^\/(kendte|reality|underholdning|kongelige)\//]);
   HIDE_RULES.krimi.push([H_SH, /^\/krimi\//], [H_N24, /^\/112\//]);
   HIDE_RULES.penge.push([H_DR, /^\/nyheder\/penge\//], [H_POL, /^\/danmark\/(oekonomi|forbrug)\//], [H_BER, /^\/dine-penge\//],
     [H_N24, /^\/(penge|forbrug)\//], [H_SH, /^\/nyheder\/dine-penge\//]);
@@ -257,7 +260,8 @@
     // JFM-medier – punktet i »Mest læste« eller hele kortet
     jfm: ["li.list__item", "article.teaser", "article.related-article"],   // Kortet i »Læs også«
     // Y.dk – hele kortet
-    y: ["article"] };
+    y: ["article"],
+    altdk: ["article"] };
   // BT's podcast-række ("PODCAST"): kortene skjules som andre kort, men omskrives ikke. Kortet er listepunktet
   // i slideren, og hele rækken med overskrift (Slider_container) skjules, når alle kort er skjult.
   const BT_PODCAST = "a[class*='PodcastEpisodeTeaser_link']";
@@ -279,6 +283,8 @@
       if ((ANY_REEL.test(u.pathname) && !jwReelId(url)) || /^\/(nyhedsbrev|nyhedsbreve|spil|abonnement|shop|horoskoper|skribent)(\/|$)/.test(u.pathname)) return true;
       if (SITE === "dr" && /^\/(etik-og-rettelser|om-dr)\//.test(u.pathname)) return true;          // DR's rettelser og "Om DR"
       if (SITE === "billedbladet" && /^\/billed-bladet\//.test(u.pathname)) return true;            // reklamer for bladet
+      // Alt.dk: opskrifter (mad og håndarbejde) og horoskoper er ikke overskrifter at omskrive (bevidst valg)
+      if (ALTDK && /^\/(mad|haandarbejde|handarbejde|horoskop)(\/|$)/.test(u.pathname)) return true;
       return false;
     } catch { return false; }
   }
@@ -318,7 +324,14 @@
     const card = el.closest?.(ALLER_AD_CARD);
     return !!card && [...card.querySelectorAll(".dre-item__pretitle")].some(p => p.closest(ALLER_AD_CARD) === card && /^annonce$/i.test(p.textContent.trim()));
   }
-  const noAIEl = (el) => { const u = findArticleUrl(el); return !u || noAI(u) || (SITE === "avisen" && !!el.closest(AVISEN_ADS)) || isAllerAd(el, u); };
+  // Alt.dk: »Sponsoreret indhold« (eller blot »Sponsoreret«) står i .kicker over overskriften; linket ligner en
+  // almindelig artikel. De sendes aldrig til AI'en
+  function isAltSponsored(el) {
+    if (!ALTDK) return false;
+    const card = el.closest?.("article");
+    return !!card && [...card.querySelectorAll(".kicker")].some(k => /^sponsoreret( indhold)?$/i.test(k.textContent.trim()));
+  }
+  const noAIEl = (el) => { const u = findArticleUrl(el); return !u || noAI(u) || (SITE === "avisen" && !!el.closest(AVISEN_ADS)) || isAllerAd(el, u) || isAltSponsored(el); };
   // Avisen.dk's boks "Partnerlinks" har ingen overskrifter; den skjules for sig
   const AVISEN_PARTNER = ".page_SponsoredLinksFP";
   // JFM: DirekteSport-boksene (»Kommer på DirekteSport« med kampe og »DirekteSport« med sportsartikler) har samme
@@ -387,8 +400,8 @@
     if (hideCfg.ads && SITE === "eb" && url && urlIs(url, H_EB, /^\/kommerciel\//)) return "Annonce";
     // Annoncer på Avisen.dk: advertorials og hele boksen "Forbrugerguides"
     if (hideCfg.adsAvisen && SITE === "avisen" && root.closest?.(AVISEN_ADS)) return "Annonce";
-    // Annoncer på Se og Hør og Billed-Bladet
-    if (hideCfg.adsAller && isAllerAd(el, url)) return "Annonce";
+    // Annoncer på Se og Hør og Billed-Bladet og »Sponsoreret indhold« på Alt.dk (samme flueben)
+    if (hideCfg.adsAller && (isAllerAd(el, url) || isAltSponsored(el))) return "Annonce";
     if (SITE === "avisen" && hideCfg.cats.length) {
       const cls = [...(root.classList || [])].find(c => c.startsWith("Category-"))?.slice(9).toLowerCase();
       for (const c of hideCfg.cats) if (cls && (AVISEN_CATS[c] || []).includes(cls)) return HIDE_LABELS[c];
@@ -751,8 +764,9 @@
       width:21px !important; height:21px !important; min-width:0 !important; max-width:none !important;   /* klikområde 21×21, ikonet stadig 18×18 */
       margin:0 0 0 3px !important; padding:0 !important; cursor:pointer; font-size:12px !important;
       line-height:1 !important; vertical-align:middle !important; background:none !important;
-      position:relative !important; z-index:2147483646 !important; float:none !important;   /* over sidens usynlige klik-lag (EB/B.T.) */
+      position:relative !important; z-index:${ALTDK ? 1 : 2147483646} !important; float:none !important;   /* over sidens usynlige klik-lag (EB/B.T.) */
     `;
+    // Alt.dk har intet klik-lag over kortene: ikonet må ikke ligge over sidehovedet og cookie-dialogen
     const img = document.createElement("img");
     img.alt = "";
     img.style.cssText = "width:18px !important;height:18px !important;max-width:none !important;min-width:0 !important;margin:0 !important;padding:0 !important;border:0 !important;display:block !important;position:static !important;object-fit:contain !important;pointer-events:none";
@@ -829,6 +843,10 @@
     if (c.showing === "ai" && c.anchor && c.span?.contains(c.anchor)) {
       c.anchor.querySelector(".unbait-slot")?.remove();
       c.anchor.appendChild(btn);
+      // Er det sidste ord og ikonet bredere end overskriften, må ikonet gå ned på næste linje (ellers stikker det ud
+      // over kortet). Måles kun her, når ikonet sættes ind
+      c.anchor.style.whiteSpace = "nowrap";
+      if (c.anchor.getBoundingClientRect().right > c.span.getBoundingClientRect().right + 0.5) c.anchor.style.whiteSpace = "normal";
     } else (c.showing === "ai" && c.span ? c.span : el).appendChild(btn);
   }
 
@@ -869,7 +887,8 @@
     eb: ["[itemprop='articleBody']", ".article-bodytext", "[class*='article-body']", "[class*='bodytext']"],
     // De øvrige sider bruger GENERIC_BODY nedenfor
     bt: ["[itemprop='articleBody']", "[class*='ArticleBody']", "[class*='article-body']", "[class*='bodytext']"],
-    tv2: ["[itemprop='articleBody']", ".tc_richcontent", "[class*='article__body']", "[class*='article-body']"]
+    tv2: ["[itemprop='articleBody']", ".tc_richcontent", "[class*='article__body']", "[class*='article-body']"],
+    altdk: [".k5a-article .bodytext"]
   };
   const GENERIC_BODY = ["[itemprop='articleBody']", "[class*='article-body']", "[class*='ArticleBody']", "[class*='articleBody']",
     "[class*='article__body']", "[class*='bodytext']", "[class*='article-content']", "article"];
@@ -877,6 +896,10 @@
   // På en betalt artikel sender serveren kun den åbne indledning, medmindre brugeren selv har adgang.
   const BODY_ALL = { seoghoer: ".wysiwyg", billedbladet: ".wysiwyg" };
   const NOT_BODY = "aside, nav, footer, figure, figcaption, [class*='related'], [class*='relateret'], [class*='teaser'], [class*='Teaser'], [class*='recommend'], [class*='anbefal'], [class*='list'], [class*='paywall'], [class*='newsletter'], [class*='nyhedsbrev']";
+
+  // Alt.dk: <body> (has-paywall) og på betalte artikler selve tekstblokken (teaserContent) rammes af NOT_BODY.
+  // Her tæller kun elementer inde i tekstblokken; blokken er det, serveren sender uden adgang
+  const notBody = (p, body) => { const nb = p.closest(NOT_BODY); return !!nb && (!ALTDK || (nb !== body && body.contains(nb))); };
 
   // En kort tekst, der kun henviser til en video (»Se hele videoen på … YouTube-kanal her«), siger intet om historien
   const VIDEO_REF = /^(se|klik|tryk|kig|find)\b[^.!?]{0,100}\b(video\w*|klip(pet)?|youtube\w*)\b/i;
@@ -964,7 +987,7 @@
         for (const sel of BODY_SELECTORS[SITE] || GENERIC_BODY) { const b = doc.querySelector(sel); if (b) { bodies = [b]; break; } }
       }
       for (const body of bodies) body.querySelectorAll("p").forEach(p => {
-        if (p.closest(NOT_BODY)) return;
+        if (notBody(p, body)) return;
         if (parts.join(" ").length < lim.max) add(p.textContent);
       });
     }
@@ -1776,7 +1799,9 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     // Også de grå tekstkort uden billede (article.bg-surface-toggle), hvor overskriften står i et <p>.
     // Kun de grå kort – <p> i andre kort er underrubrikker
     y: "article:has(> a[href]) :is(h1, h2, h3), a[href] :is(h1, h2, h3), article.bg-surface-toggle:has(> a[href]) > p",
-    nyheder24: ".post-card .post-heading, a.recent-news-slider__item span.text-body-text"
+    nyheder24: ".post-card .post-heading, a.recent-news-slider__item span.text-body-text",
+    // Alt.dk – kun kortenes overskrifter; karrusellernes titler (»Julehåndarbejde« …) står uden for <article>
+    altdk: "article a[href] h2.headline"
   };
   const HEADLINE_SELECTOR = HEADLINE_SELECTORS[SITE] || ".tc_heading";
   const selector = () => HEADLINE_SELECTOR;
