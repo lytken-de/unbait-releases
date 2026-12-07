@@ -1198,7 +1198,7 @@ function hideInfo() {
   const h = readHide();
   const cats = h.hideCats.map(v => document.querySelector(`#hideCats input[value="${CSS.escape(v)}"]`)?.parentElement.textContent.trim()).filter(Boolean);
   const words = h.hideWords ? h.hideWords.split(",").map(w => w.trim()).filter(Boolean).map(w => `»${w}«`) : [];
-  const elems = [h.hidePlus && "Ekstra Bladet +", h.hideAds && "Annonceartikler (Ekstra Bladet)", h.hideGames && "Spil", h.hideAdsAvisen && "Annonceartikler (Avisen.dk)", h.hideAdsAller && "Annonceartikler (Se og Hør og Billed-Bladet)", h.hideDirekteSport && "DirekteSport-boksene (JFM-medier)", h.skipReelAds && "Reklamer i reels (Berlingske og B.T.)"].filter(Boolean);
+  const elems = [h.hidePlus && "Ekstra Bladet +", h.hideAds && "Annonceartikler (Ekstra Bladet)", h.hideGames && "Spil", h.hideAdsAvisen && "Annonceartikler (Avisen.dk)", h.hideAdsAller && "Annonceartikler (Se og Hør, Billed-Bladet og Alt.dk)", h.hideDirekteSport && "DirekteSport-boksene (JFM-medier)", h.skipReelAds && "Reklamer i reels (Berlingske og B.T.)"].filter(Boolean);
   return { cats, words, elems, total: cats.length + words.length + elems.length, mode: h.hideMode === "dim" ? "vises som tynd linje" : "fjernes helt" };
 }
 // Forsiden genopbygges højst én gang pr. omgang – kaldene (tastetryk, udbyderskift, forbrug) samles i én kort pause
@@ -1459,7 +1459,7 @@ async function showRestore(data) {
   const missing = [];
   for (const id of sites) { const st = UNBAIT_SITES.find(x => x.id === id); if (st && !st.builtin && !(await chrome.permissions.contains({ origins: st.matches }).catch(() => false))) missing.push(st); }
   const catName = (c) => document.querySelector(`#hideCats input[value="${CSS.escape(c)}"]`)?.closest("label")?.textContent.trim() || c;
-  const hide = [...(s.hideCats || []).map(catName), s.hidePlus && "Ekstra Bladet +", s.hideAds && "Annonceartikler (EB)", s.hideAdsAvisen && "Annonceartikler (Avisen.dk)", s.hideAdsAller && "Annonceartikler (Se og Hør og Billed-Bladet)", s.hideDirekteSport && "DirekteSport-boksene (JFM-medier)", s.skipReelAds && "Reklamer i reels (Berlingske og B.T.)", s.hideGames && "Spil (B.T.)"].filter(Boolean);
+  const hide = [...(s.hideCats || []).map(catName), s.hidePlus && "Ekstra Bladet +", s.hideAds && "Annonceartikler (EB)", s.hideAdsAvisen && "Annonceartikler (Avisen.dk)", s.hideAdsAller && "Annonceartikler (Se og Hør, Billed-Bladet og Alt.dk)", s.hideDirekteSport && "DirekteSport-boksene (JFM-medier)", s.skipReelAds && "Reklamer i reels (Berlingske og B.T.)", s.hideGames && "Spil (B.T.)"].filter(Boolean);
   const words = String(s.hideWords || "").split(",").map(w => w.trim()).filter(Boolean).length;
   if (words) hide.push(`${words} egne ord`);
   const pool = Array.isArray(s.pool) ? s.pool.length : 0;

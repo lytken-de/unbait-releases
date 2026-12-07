@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "unbAIt DK",
-  "version": "2.0.18",
+  "version": "2.0.20",
   "description": "Erstatter clickbait-overskrifter på danske nyhedssider med neutrale overskrifter skrevet af AI. Du vælger selv AI-udbyderen.",
   "permissions": [
     "storage",
@@ -32,6 +32,7 @@
     "http://localhost:11434/*",
     "*://*.seoghoer.dk/*",
     "*://*.billedbladet.dk/*",
+    "*://*.alt.dk/*",
     "*://*.dr.dk/*",
     "*://*.avisen.dk/*",
     "*://*.nyheder24.dk/*",
@@ -107,6 +108,7 @@
         "*://*.tv2.dk/*",
         "*://*.seoghoer.dk/*",
         "*://*.billedbladet.dk/*",
+        "*://*.alt.dk/*",
         "*://*.dr.dk/*",
         "*://*.avisen.dk/*",
         "*://*.nyheder24.dk/*",
@@ -138,5 +140,5 @@
     }
   ],
   "author": "Thomas Lytken",
-  "version_name": "2.18"
+  "version_name": "2.20"
 }
