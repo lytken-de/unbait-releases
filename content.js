@@ -43,6 +43,9 @@
     // Avisen.dk (ASP.NET) har hele siden inde i én formular (#aspnetForm); den tæller ikke som formular
     const f = el.closest("form");
     if (f && !(SITE === "avisen" && f.id === "aspnetForm")) return true;
+    // TV 2's artikel- og live-sider: artiklens egen top (mærkat, h1, underrubrik) er ikke et kort. Den står i
+    // <article>/<main>, og mærkatens link til sektionen ville ellers blive taget for kortets link
+    if (SITE === "tv2" && el.closest(".tc_page__header")) return true;
     const h = el.closest("header");
     return !!(h && !h.closest(CONTENT_SCOPE));
   }

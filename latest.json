@@ -1,5 +1,5 @@
 {
-  "version": "2.20",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.20-chrome.zip",
-  "notes": "Ny side: Alt.dk under »Tabloid og ugeblade« (slås til under Sider). Opskrifter, horoskoper og sponsoreret indhold sendes ikke til AI'en. AI-ikonet går ikke længere ud over kortet efter et langt ord."
+  "version": "2.21",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.21-chrome.zip",
+  "notes": "Rettet: på TV 2 omskrives artiklens egen overskrift ikke længere, når man har åbnet artiklen. Kortene til andre artikler omskrives som før."
 }
