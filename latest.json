@@ -1,5 +1,5 @@
 {
-  "version": "2.21",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.21-chrome.zip",
-  "notes": "Rettet: på TV 2 omskrives artiklens egen overskrift ikke længere, når man har åbnet artiklen. Kortene til andre artikler omskrives som før."
+  "version": "2.22",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.22-chrome.zip",
+  "notes": "Rettet: TV 2's »Breaking«-bjælke omskrives og skjules ikke længere, så den ikke står tom, når fx sport er skjult."
 }
