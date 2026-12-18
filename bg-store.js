@@ -1,6 +1,6 @@
 "use strict";
 // Baggrunden: køer, log, StoredMap og CachedKey (lager i hukommelsen), indstillinger og cachen med omskrivninger.
-// Indlæses af background.js (importScripts) som den første af bg-filerne.
+// Indlæses af background.js (importScripts) eller manifestet (Gecko-udgaven) som den første af bg-filerne.
 
 // ---- Log: de samme beskeder som i konsollen, også i fanen "Log" i indstillingerne ----
 // Gemmes i storage.session (ryddes, når browseren lukkes), højst 500. Ingen API-nøgler i beskederne.
@@ -63,7 +63,8 @@ function flushLog() {
 
 // =====================================================================
 // Indstillinger
-// - Udbyder, prompt og tænd/sluk ligger i storage.sync (følger Chrome-kontoen).
+// - Udbyder, prompt og tænd/sluk ligger i SETTINGS_STORE: storage.sync (følger Chrome-kontoen) i Chrome-udgaven,
+//   storage.local i Gecko-udgaven.
 // - API-nøgler ligger KUN i storage.local (synkroniseres ikke). storage.local kan fra Chromes side kun læses af
 //   extensionens egne sider og baggrundsscriptet (standardniveauet TRUSTED_CONTEXTS), ikke af indholdsscriptet.
 // =====================================================================
@@ -87,7 +88,7 @@ class CachedKey {
 const cachedKeys = new Map();
 const cachedKey = (key, fallback = () => ({})) => cachedKeys.get(key) || cachedKeys.set(key, new CachedKey(key, fallback)).get(key);
 
-// Indstillingerne holdes i hukommelsen og læses forfra, når storage.sync eller nøglerne ændres (storage.onChanged).
+// Indstillingerne holdes i hukommelsen og læses forfra, når indstillingerne eller nøglerne ændres (storage.onChanged).
 // Hver opgave får sin egen kopi
 let settingsP = null;
 async function getSettings() {
@@ -95,7 +96,7 @@ async function getSettings() {
   return { ...(await settingsP) };
 }
 async function readSettings() {
-  const s = await chrome.storage.sync.get({ provider: "openai", prompt: DEFAULT_PROMPT, enabled: true, sites: null,
+  const s = await SETTINGS_STORE.get({ provider: "openai", prompt: DEFAULT_PROMPT, enabled: true, sites: null,
     maxWordsFirst: MAX_WORDS_FIRST, maxWordsRetry: MAX_WORDS_RETRY, openrouterModel: "", openaiModel: "", groqModel: "", ollamaModel: "", customModels: {}, pool: [], summaryMode: "excerpt" });
   const { apiKeys = {} } = await chrome.storage.local.get("apiKeys");
   // Siderne (»Sider«): kun kendte id'er; intet gemt valg -> standardsiderne

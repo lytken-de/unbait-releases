@@ -37,6 +37,8 @@ const GEMINI = ["gemini", "gemini_free"];
 const KILO = ["kilo", "kilo_key"];
 const groupOf = (p) => GEMINI.includes(p) ? "gemini" : KILO.includes(p) ? "kilo" : p;
 const group = () => $("provider").value;
+// Tekster, der kun gælder den ene udgave (.chrome-only / .gecko-only i options.html), styres af klassen "gecko"
+document.documentElement.classList.toggle("gecko", GECKO_BUILD);
 const choice = () => {
   const g = group(), list = GROUPS[g] || [];
   if ($("model").value === CUSTOM_VALUE && CUSTOM_MODEL_PROVIDERS.includes(g)) return customItem(g);
@@ -92,7 +94,7 @@ const ollamaItem = (n) => ({ value: n, name: n || "Ingen model valgt", provider:
 function setOllamaModels(names) { GROUPS.ollama = names.length ? names.map(ollamaItem) : [ollamaItem("")]; }
 let ollamaFetched = false;
 function showOllamaOrigins(show) {
-  $("ollamaOriginsText").textContent = "OLLAMA_ORIGINS=chrome-extension://" + chrome.runtime.id;
+  $("ollamaOriginsText").textContent = "OLLAMA_ORIGINS=" + new URL(chrome.runtime.getURL("")).origin;   // udvidelsens egen adresse
   $("ollamaOrigins").hidden = !show;
 }
 // Chrome spørger om lov til at kontakte Ollama (skal ske i et klik). Giver true, når der er lov
@@ -104,7 +106,7 @@ async function fetchOllama() {
   ollamaFetched = true;
   const st = $("ollamaStatus");
   st.className = "ostat"; st.textContent = "Henter …";
-  if (!(await askOllamaPermission())) { st.className = "ostat warn"; st.textContent = "Chrome gav ikke lov til Ollama."; return; }
+  if (!(await askOllamaPermission())) { st.className = "ostat warn"; st.textContent = `${BROWSER_NAME} gav ikke lov til Ollama.`; return; }
   let r = null;
   try { r = await chrome.runtime.sendMessage({ action: "ollamaModels" }); } catch {}
   showOllamaOrigins(r?.error === "origins");
@@ -117,8 +119,8 @@ async function fetchOllama() {
     st.textContent = r.models.length ? `✓ ${r.models.length} ${r.models.length === 1 ? "model" : "modeller"} fundet` : "Ollama svarer, men har ingen modeller. Hent en model i Ollama først.";
   } else {
     st.className = "ostat warn";
-    st.textContent = r?.error === "origins" ? "Ollama afviste kaldet fra unbAIt DK." : r?.error === "permission" ? "Chrome gav ikke lov til Ollama."
-      : r?.error === "offline" ? "Ingen forbindelse til Ollama på denne computer. Start Ollama, og prøv igen." : "Ollama svarede med en fejl" + (r?.status ? ` (HTTP ${r.status})` : "") + ".";
+    st.textContent = r?.error === "origins" ? "Ollama afviste kaldet fra unbAIt DK." : r?.error === "permission" ? `${BROWSER_NAME} gav ikke lov til Ollama.`
+      : r?.error === "offline" ? `Ingen forbindelse til Ollama på ${THIS_DEVICE}. Start Ollama, og prøv igen.` : "Ollama svarede med en fejl" + (r?.status ? ` (HTTP ${r.status})` : "") + ".";
   }
 }
 function modelOption(value, name) {
@@ -640,7 +642,7 @@ async function askSitePermission(input) {
   try { ok = await chrome.permissions.request({ origins: site.matches }); } catch { ok = false; }
   if (!ok) {
     input.checked = false;
-    showStatus(`Chrome gav ikke lov til ${site.name}. Fluebenet er fjernet.`, { error: true });
+    showStatus(`${BROWSER_NAME} gav ikke lov til ${site.name}. Fluebenet er fjernet.`, { error: true });
   }
 }
 
@@ -803,7 +805,7 @@ async function doSave() {
     await Promise.all([
       // Alle tælleres grænser under deres egen lagernøgle (fx groqLimits, groqLimits:openai/gpt-oss-20b)
       chrome.storage.local.set({ apiKeys: keys, ...Object.fromEntries(Object.entries(limits).filter(([t, L]) => L && TIER_KEYS[t]).map(([t, L]) => [TIER_KEYS[t], L])) }),
-      chrome.storage.sync.set({ provider: s.provider, prompt: s.prompt, ...readHide(), maxWordsFirst: words.first, maxWordsRetry: words.retry, sites: readSites(),
+      SETTINGS_STORE.set({ provider: s.provider, prompt: s.prompt, ...readHide(), maxWordsFirst: words.first, maxWordsRetry: words.retry, sites: readSites(),
         openrouterModel: chosenModel.openrouter, openaiModel: chosenModel.openai, groqModel: chosenModel.groq, ollamaModel: chosenModel.ollama,
         customModels: customModelsOut(), pool: chosenPool, summaryMode: readSummaryMode() })
     ]);
@@ -830,16 +832,17 @@ async function doSave() {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
-  const mf = chrome.runtime.getManifest();
-  $("version").textContent = "v. " + (mf.version_name || mf.version);
+  $("version").textContent = "v. " + VERSION_NAME;
+  // Gecko-udgaven har ikke Chromes indbyggede AI
+  if (!isProvider("chrome_local")) document.querySelector('#provider option[value="chrome_local"]')?.remove();
   const info = await chrome.runtime.sendMessage({ action: "modelInfo" });
   TIER_LIMITS = { ...info.tierLimits }; TIER_DEFAULTS = { ...info.tierDefaults }; TIER_KEYS = { ...info.tierKeys };
   GROUPS = info.modelGroups || {};
   POOL_ENTRIES = info.poolEntries || [];
   initPoolMenu();
 
-  // Udbyder og prompt følger Chrome-kontoen (sync); nøgler ligger kun lokalt
-  const data = await chrome.storage.sync.get({ provider: "openai", prompt: DEFAULT_PROMPT, ...HIDE_DEFAULTS,
+  // Udbyder og prompt ligger i indstillingerne (SETTINGS_STORE); nøgler ligger kun lokalt
+  const data = await SETTINGS_STORE.get({ provider: "openai", prompt: DEFAULT_PROMPT, ...HIDE_DEFAULTS,
     maxWordsFirst: MAX_WORDS_FIRST, maxWordsRetry: MAX_WORDS_RETRY, standardPrompt: "", sites: null, openrouterModel: "", openaiModel: "", groqModel: "", ollamaModel: "", customModels: {}, pool: [], summaryMode: "excerpt" });
   chosenPool = (Array.isArray(data.pool) ? data.pool : []).filter(id => POOL_ENTRIES.some(e => e.id === id));
   // Gemte modeller hos OpenAI og OpenRouter; findes en ikke længere i listen, vælges den første
@@ -984,7 +987,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!t) { showStatus("Prompten er tom og kan ikke sættes som standard.", { error: true }); return; }
     await saveNow();                   // en igangværende gemning må ikke overskrive beskeden nedenfor
     try {
-      await chrome.storage.sync.set({ standardPrompt: t });
+      await SETTINGS_STORE.set({ standardPrompt: t });
       standardPrompt = t;
       showStatus("Din standardprompt er sat.");
     } catch (e) {
@@ -1395,7 +1398,7 @@ async function initUpdateNotice() {
   if (!info?.latest || !info.current || cmpVersion(info.latest, info.current) <= 0) return;
   const { updateDismissed } = await chrome.storage.local.get("updateDismissed").catch(() => ({}));
   if (updateDismissed === info.latest) return;
-  const git = await isGitFolder();
+  const git = !GECKO_BUILD && await isGitFolder();   // Gecko-udgaven installeres altid fra en fil
   const nyt = info.notes ? ` Nyt: ${info.notes.replace(/\s+$/, "")}${/[.!?]$/.test(info.notes.trim()) ? "" : "."}` : "";
   $("updTitle").textContent = `Ny version ${info.latest} er klar`;
   const t = $("updText"); t.replaceChildren(`Du har ${info.current}.${nyt} `);
@@ -1403,7 +1406,9 @@ async function initUpdateNotice() {
     if (git) { t.append("unbAIt DK er indlæst fra en git-mappe: kør "); t.append(el("code", "", "git pull")); t.append(" i mappen, og tryk på genindlæs på chrome://extensions."); }
     $("updGet").hidden = true;
   } else {
-    t.append("Hent zip-filen, pak den ud over den gamle mappe, og tryk på genindlæs på chrome://extensions.");
+    t.append(GECKO_BUILD
+      ? "Lav først en sikkerhedskopi under »Sikkerhedskopi«. Hent filen, og installer den fra browserens side for udvidelser (i WebLibre: Indstillinger → Udvidelser → Install from File)."
+      : "Hent zip-filen, pak den ud over den gamle mappe, og tryk på genindlæs på chrome://extensions.");
     $("updGet").textContent = `Hent version ${info.latest}`; $("updGet").hidden = false;
     $("updGet").onclick = () => { if (UPDATE_ZIP.test(info.zip)) window.open(info.zip, "_blank", "noopener"); };   // UPDATE_ZIP i shared.js
   }
@@ -1415,7 +1420,7 @@ async function initUpdateNotice() {
 // ======================================================================
 // Sikkerhedskopi (filendelse .unbait).
 // Filen: første linje »unbAIt DK backup 1«, derefter indholdet som base64 (sløret, ikke krypteret).
-// Med: alt i storage.sync (udbyder, modeller, pulje, sider, Skjul indhold, prompt, standardprompt, ordgrænser …),
+// Med: alle indstillinger (udbyder, modeller, pulje, sider, Skjul indhold, prompt, standardprompt, ordgrænser …),
 // grænserne for gratis kald (…Limits i storage.local) og »Behold originalen« (keptArticles). API-nøgler kun med
 // flueben. Ikke med: cache, log, forbrug, pauser. Gendannelse erstatter indstillingerne efter en bekræftelse;
 // er nøglerne ikke med i filen, beholdes de nuværende.
@@ -1429,9 +1434,9 @@ const bkDay = (t) => new Date(t).toLocaleDateString("da-DK", { day: "numeric", m
 let bkPending = null;
 
 async function makeBackup(withKeys) {
-  const sync = await chrome.storage.sync.get(null);
+  const sync = await readAllSettings();   // feltet hedder "sync" i begge udgaver, så en kopi kan gendannes i den anden
   const local = await chrome.storage.local.get(null);
-  const data = { format: 1, app: "unbAIt DK", version: chrome.runtime.getManifest().version_name, savedAt: new Date().toISOString(), sync,
+  const data = { format: 1, app: "unbAIt DK", version: VERSION_NAME, savedAt: new Date().toISOString(), sync,
     local: Object.fromEntries(Object.entries(local).filter(([k]) => isLimitKey(k) || k === "keptArticles")) };
   if (withKeys && local.apiKeys && Object.keys(local.apiKeys).length) data.apiKeys = local.apiKeys;
   return BK_HEAD + "\n" + b64enc(JSON.stringify(data)) + "\n";
@@ -1455,7 +1460,7 @@ async function showRestore(data) {
   const s = data.sync || {}, L = data.local || {};
   const siteName = (id) => UNBAIT_SITES.find(x => x.id === id)?.name || id;
   const sites = Array.isArray(s.sites) ? s.sites : DEFAULT_SITES;
-  // Sider, Chrome skal give lov til igen (alt andet end de indbyggede)
+  // Sider, browseren skal give lov til igen (alt andet end de indbyggede)
   const missing = [];
   for (const id of sites) { const st = UNBAIT_SITES.find(x => x.id === id); if (st && !st.builtin && !(await chrome.permissions.contains({ origins: st.matches }).catch(() => false))) missing.push(st); }
   const catName = (c) => document.querySelector(`#hideCats input[value="${CSS.escape(c)}"]`)?.closest("label")?.textContent.trim() || c;
@@ -1478,18 +1483,15 @@ async function showRestore(data) {
   $("bkList").replaceChildren(...items.map(t => el("li", "", t)));
   $("bkSub").textContent = `Fra unbAIt DK ${data.version || "?"}` + (data.savedAt ? ` · gemt ${new Date(data.savedAt).toLocaleString("da-DK", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}` : "");
   $("bkWarn").textContent = "Dine nuværende indstillinger bliver erstattet." + (missing.length
-    ? ` Chrome skal give lov til ${missing.length} ${missing.length === 1 ? "side" : "sider"} igen (${missing.map(x => x.name).join(" og ")}) – det beder unbAIt DK om bagefter.` : "");
+    ? ` ${BROWSER_NAME} skal give lov til ${missing.length} ${missing.length === 1 ? "side" : "sider"} igen (${missing.map(x => x.name).join(" og ")}) – det beder unbAIt DK om bagefter.` : "");
   bkPending = { data, missing };
   $("bkVeil").hidden = false; $("bkCancel").focus({ preventScroll: true });
 }
-// Det, en sikkerhedskopi må sætte i storage.sync (nøglerne i dokumentationens afsnit 2) og værdiernes type.
+// Det, en sikkerhedskopi må sætte i indstillingerne (SETTINGS_TYPES i shared.js; dokumentationens afsnit 2).
 // Ukendte nøgler, forkerte typer og en udbyder, der ikke findes, springes over (resten gendannes).
-const SYNC_TYPES = { enabled: "boolean", provider: "string", openaiModel: "string", openrouterModel: "string", groqModel: "string", ollamaModel: "string", customModels: "object", pool: "array",
-  prompt: "string", standardPrompt: "string", maxWordsFirst: "number", maxWordsRetry: "number", sites: "array", hideCats: "array",
-  hidePlus: "boolean", hideAds: "boolean", hideAdsAvisen: "boolean", hideAdsAller: "boolean", hideDirekteSport: "boolean", skipReelAds: "boolean", hideGames: "boolean", hideWords: "string", hideMode: "string", summaryMode: "string" };
 function cleanSync(sync) {
   const out = {};
-  for (const [k, t] of Object.entries(SYNC_TYPES)) {
+  for (const [k, t] of Object.entries(SETTINGS_TYPES)) {
     const v = sync[k];
     if (t === "array" ? Array.isArray(v) : typeof v === t) out[k] = v;
   }
@@ -1519,15 +1521,15 @@ async function doRestore() {
   const { data, missing } = bkPending;
   const sync = cleanSync(data.sync);
   if (!Object.keys(sync).length) throw new Error("Sikkerhedskopien indeholder ingen indstillinger, der kan gendannes.");
-  // Chromes tilladelse skal bedes om med det samme (klikket på »Gendan« tæller som brugerens handling)
+  // Browserens tilladelse skal bedes om med det samme (klikket på »Gendan« tæller som brugerens handling)
   let granted = true;
   if (missing.length) granted = await chrome.permissions.request({ origins: missing.flatMap(x => x.matches) }).catch(() => false);
   // Først skrives det nye, derefter fjernes det, der ikke er i kopien. Fejler skrivningen (fx sync-lagerets
   // kvote), er intet ændret, og de nuværende indstillinger står urørt.
-  const before = await chrome.storage.sync.get(null);
-  await chrome.storage.sync.set(sync);
+  const before = await readAllSettings();
+  await SETTINGS_STORE.set(sync);
   const stale = Object.keys(before).filter(k => !(k in sync));
-  if (stale.length) await chrome.storage.sync.remove(stale);
+  if (stale.length) await SETTINGS_STORE.remove(stale);
   const localNew = cleanLocal(data.local);
   const local = await chrome.storage.local.get(null);
   await chrome.storage.local.remove(Object.keys(local).filter(k => isLimitKey(k) || k === "keptArticles"));
@@ -1569,6 +1571,6 @@ function initBackup() {
   chrome.storage.local.get("backupRestored").then(({ backupRestored: r }) => {
     if (!r || Date.now() - r.at > 60000) return;
     chrome.storage.local.remove("backupRestored");
-    showStatus("Sikkerhedskopien er gendannet." + (r.missingDenied?.length ? ` Chrome gav ikke lov til ${r.missingDenied.join(" og ")} – sæt flueben under Sider igen for at prøve igen.` : ""), { error: !!r.missingDenied?.length });
+    showStatus("Sikkerhedskopien er gendannet." + (r.missingDenied?.length ? ` ${BROWSER_NAME} gav ikke lov til ${r.missingDenied.join(" og ")} – sæt flueben under Sider igen for at prøve igen.` : ""), { error: !!r.missingDenied?.length });
   }).catch(warnErr("besked om gendannelse"));
 }

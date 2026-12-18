@@ -32,7 +32,7 @@ function modelGroups() {
     tier: tierFor(provider, model), statsKey: statsKey(provider, model), poolId: poolId(provider, model) });
   const one = (p) => [item(p, "", MODEL_NAMES[p])];
   return {
-    nova_free: one("nova_free"), anthropic: one("anthropic"), chrome_local: one("chrome_local"), deepseek: one("deepseek"),
+    nova_free: one("nova_free"), anthropic: one("anthropic"), ...(isProvider("chrome_local") ? { chrome_local: one("chrome_local") } : {}), deepseek: one("deepseek"),
     kilo: ["kilo", "kilo_key"].map(p => item(p, "", MODEL_NAMES[p])),   // Uden og med nøgle
     groq: GROQ_MODELS.map(m => item("groq", m.id, m.name)),
     gemini: ["gemini", "gemini_free"].map(p => item(p, "", MODEL_NAMES[p])),

@@ -1,8 +1,9 @@
 "use strict";
-// Baggrundsscriptet (service worker). Fælles værdier og listen over siderne (shared.js, sites.js), derefter baggrundens
+// Baggrundsscriptet (service worker i Chrome, baggrundsside i Gecko-udgaven). Fælles værdier og listen over siderne (shared.js, sites.js), derefter baggrundens
 // dele i den rækkefølge, de bygger på hinanden, når de indlæses. Her: hentning af artikler, beskeder fra fanerne og
 // indstillingssiden, ikon og tænd/sluk, sider, pause-menuer, lytteren på lageret, forslag til prompten og ny version.
-importScripts("shared.js", "sites.js", "bg-store.js", "bg-models.js", "bg-limits.js", "bg-stats.js", "bg-ai.js", "bg-rewrite.js");
+// I Gecko-udgaven indlæser manifestet (background.scripts) de samme filer i samme rækkefølge, og importScripts bruges ikke
+if (typeof importScripts === "function") importScripts("shared.js", "sites.js", "bg-store.js", "bg-models.js", "bg-limits.js", "bg-stats.js", "bg-ai.js", "bg-rewrite.js");
 
 // Hent artiklens HTML: kun fra de indbyggede sider (EB, B.T., TV 2 – builtin i sites.js), de medier, B.T. linker til,
 // og JFM-medierne, der linker til hinanden (fx fyens.dk -> avisendanmark.dk). Alle har adgang i manifestet.
@@ -80,7 +81,7 @@ function handleMessage(msg, sender, sendResponse) {
     case "tokenStats": return reply(getTokenStats(msg.provider));
     case "resetTokenStats": return reply(resetTokenStats(msg.provider));
     case "suggestPrompt": return reply(suggestPrompt(msg));
-    case "updateInfo": return reply(checkUpdate(!!msg.force).then(i => ({ ...i, current: chrome.runtime.getManifest().version_name })));
+    case "updateInfo": return reply(checkUpdate(!!msg.force).then(i => ({ ...i, current: VERSION_NAME })));
     case "testAI":
       return reply(callAI({ text: "Chok: Mand finder guld i haven", settings: msg.settings || {},
         context: "En 54-årig mand fra Vejle fandt i weekenden en guldmønt fra 1600-tallet, da han gravede i sin have. Mønten er afleveret til Nationalmuseet." })
@@ -91,7 +92,7 @@ function handleMessage(msg, sender, sendResponse) {
 chrome.runtime.onMessage.addListener(handleMessage);
 
 // =====================================================================
-// Ikon og tænd/sluk – tilstanden ligger i storage.sync, som alle faner lytter på
+// Ikon og tænd/sluk – tilstanden ligger i indstillingerne (SETTINGS_STORE), som alle faner lytter på
 // =====================================================================
 function iconPaths(on) {
   const n = on ? "on" : "off";
@@ -104,15 +105,15 @@ async function updateIcon(on) {
 }
 
 chrome.action.onClicked.addListener(async () => {
-  await chrome.storage.sync.set({ enabled: !(await isEnabled()) });
+  await SETTINGS_STORE.set({ enabled: !(await isEnabled()) });
   // Ikon, annullering og alle faner opdateres via storage.onChanged
 });
 
 
 // =====================================================================
-// Sider: hvilke sider unbAIt DK er aktiv på. Valget ligger i storage.sync som "sites".
+// Sider: hvilke sider unbAIt DK er aktiv på. Valget ligger i indstillingerne som "sites".
 // Ekstra Bladet, B.T. og TV 2 har indholdsscriptet fra manifestet; det tjekker selv valget.
-// De andre sider får først indholdsscriptet, når brugeren har sat flueben, OG Chrome har givet
+// De andre sider får først indholdsscriptet, når brugeren har sat flueben, OG browseren har givet
 // lov (optional_host_permissions). Fjernes fluebenet eller tilladelsen, afregistreres scriptet.
 // =====================================================================
 async function getSites() {
@@ -124,7 +125,7 @@ const siteQueue = serialQueue();
 function syncSiteScripts() {
   return siteQueue(async () => {
     const sites = await getSites();
-    const have = new Map((await chrome.scripting.getRegisteredContentScripts()).map(r => [r.id, r]));
+    const have = new Map(((await chrome.scripting.getRegisteredContentScripts()) ?? []).map(r => [r.id, r]));   // intet svar = ingen registreringer
     for (const s of UNBAIT_SITES.filter(s => !s.builtin)) {
       const id = "unbait-" + s.id;
       const want = sites.includes(s.id) && await chrome.permissions.contains({ origins: s.matches });
@@ -145,7 +146,7 @@ function syncSiteScripts() {
 // unbAIt DK er slået til, og siden er valgt under Sider. Ændringen gælder fra næste indlæsning af siden
 const REEL_AD_SITES = ["bt", "berlingske"];
 async function syncReelAdScripts(sites, have) {
-  const { skipReelAds, enabled } = await chrome.storage.sync.get(["skipReelAds", "enabled"]);
+  const { skipReelAds, enabled } = await SETTINGS_STORE.get(["skipReelAds", "enabled"]);
   for (const site of UNBAIT_SITES.filter(s => REEL_AD_SITES.includes(s.id))) {
     const id = "unbait-reelads-" + site.id;
     const want = skipReelAds === true && enabled !== false && sites.includes(site.id) && await chrome.permissions.contains({ origins: site.matches });
@@ -160,7 +161,7 @@ chrome.permissions.onAdded.addListener(() => syncSiteScripts());
 chrome.permissions.onRemoved.addListener(() => syncSiteScripts());
 
 // =====================================================================
-// Pause pr. medie i Chromes højrekliksmenu. Ét punkt pr. medie, kun på
+// Pause pr. medie i browserens højrekliksmenu (kun hvor browseren har contextMenus). Ét punkt pr. medie, kun på
 // det medies adresser; hver JFM-avis for sig (»Pause på fyens.dk«). Pausen gælder alle faner med mediet,
 // indtil browseren lukkes (storage.session: pausedSites). Punkterne vises kun på medier, der er slået til,
 // og ikke når unbAIt DK er slukket. Fanen viser det slukkede ikon, mens mediet holder pause.
@@ -222,10 +223,11 @@ async function tellAllTabs(msg) {
 // Alle ændringer i lageret, baggrunden reagerer på, samlet ét sted
 chrome.storage.onChanged.addListener((changes, area) => {
   // Først: indstillingerne og felterne i hukommelsen læses forfra, når de er ændret (også før lytterne herunder læser dem)
-  if (area === "sync" || (area === "local" && changes.apiKeys)) settingsP = null;
+  const settings = isSettingsChange(changes, area);
+  if (settings || (area === "local" && changes.apiKeys)) settingsP = null;
   if (area === "local") for (const [k, c] of Object.entries(changes)) cachedKeys.get(k)?.changed(c.newValue);
-  if (area === "sync") {
-    // Tænd/sluk: ikon og annullering (fanerne lytter selv på storage.sync)
+  if (settings) {
+    // Tænd/sluk: ikon og annullering (fanerne lytter selv på indstillingerne)
     if (changes.enabled) { const on = changes.enabled.newValue !== false; updateIcon(on); if (!on) cancelAll(); }
     if (changes.sites || changes.skipReelAds || changes.enabled) syncSiteScripts();
     if (changes.enabled || changes.sites) syncPauseMenus();
@@ -240,7 +242,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // beskrivelse af opgaven og af det, koden selv håndhæver, så den ikke foreslår noget, koden afviser, eller bruger
 // plads på regler, der allerede håndhæves. Den skal bevare brugerens krav og kun ændre noget med en konkret fordel.
 // =====================================================================
-const SUGGEST_SYSTEM = `Du er ekspert i at skrive prompter til sprogmodeller. Du vurderer en prompt, som Chrome-udvidelsen unbAIt DK bruger, og foreslår forbedringer. Skriv på dansk. Svar KUN med gyldig JSON uden anden tekst, præcis i denne form:
+const SUGGEST_SYSTEM = `Du er ekspert i at skrive prompter til sprogmodeller. Du vurderer en prompt, som ${GECKO_BUILD ? "browserudvidelsen" : "Chrome-udvidelsen"} unbAIt DK bruger, og foreslår forbedringer. Skriv på dansk. Svar KUN med gyldig JSON uden anden tekst, præcis i denne form:
 {"vurdering": "hvad fungerer, og hvor er instruktionerne uklare eller modstridende", "forslag": [{"aendring": "konkret ændring", "begrundelse": "kort begrundelse"}], "prompt": "den samlede foreslåede prompt"}`;
 function suggestUserMsg(prompt, first, retry) {
   return `OPGAVEN: Udvidelsen omskriver clickbait-overskrifter på danske nyhedssider til neutrale, informative overskrifter med AI. Prompten herunder sendes som systembesked ved hvert kald.
@@ -292,7 +294,8 @@ async function suggestPrompt({ prompt, maxWordsFirst, maxWordsRetry }) {
 // repo lytken-de/unbait-releases (koden bliver i det private repo). Den hentes højst én gang i døgnet – ved start af
 // browseren, ved installation og når indstillingssiden åbnes. Der sendes intet om brugeren; GitHub svarer med
 // »access-control-allow-origin: *«, så der skal ingen ekstra rettighed til.
-// latest.json: { "version": "2.02", "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/…", "notes": "…" }
+// latest.json: { "version": "2.02", "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/…", "xpi": "…", "notes": "…" }
+// zip er Chrome-udgavens fil, xpi Gecko-udgavens. Udgavens egen fil gemmes som zip i updateInfo
 // =====================================================================
 const UPDATE_URL = "https://raw.githubusercontent.com/lytken-de/unbait-releases/main/latest.json";
 const UPDATE_EVERY = 24 * 60 * 60 * 1000;
@@ -307,7 +310,8 @@ async function checkUpdate(force = false) {
     if (!res.ok) throw new Error("HTTP " + res.status);
     const j = JSON.parse(raw);
     if (!/^\d+(\.\d+)+$/.test(String(j.version || ""))) throw new Error("ugyldig version");
-    info = { latest: String(j.version), zip: UPDATE_ZIP.test(String(j.zip || "")) ? String(j.zip) : "",
+    const file = String((GECKO_BUILD ? j.xpi : j.zip) || "");
+    info = { latest: String(j.version), zip: UPDATE_ZIP.test(file) ? file : "",
       notes: String(j.notes || "").slice(0, 400), checkedAt: Date.now() };
   } catch (e) {
     info = { ...(updateInfo || {}), checkedAt: Date.now(), error: String(e.message || e) };   // tavst: prøv igen i morgen

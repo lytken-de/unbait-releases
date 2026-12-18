@@ -76,6 +76,7 @@
     .status .x:hover { opacity: 1; }
     .status .x[hidden] { display: none; }
     .status[hidden] { display: none; }
+    html:not(.gecko) .gecko-only, html.gecko .chrome-only { display: none !important; }
     .status.hiding { opacity: 0; }
     .status.ok { color: var(--ok); }
     .status.err { color: var(--err); border-color: var(--err); }
@@ -429,6 +430,11 @@
       .g2, .g3, .tiles, .opts.g2 { grid-template-columns: 1fr; }
       .db, .dh, .df, .res, .tipwrap, #dNotice { padding-left: 18px; padding-right: 18px; }
       .kpi { flex-wrap: wrap; } .gauge { margin-left: 0; } .lg { grid-template-columns: 1fr; gap: 2px; }
+      /* Toplinjen må ikke gøre siden bredere end skærmen: mindre logo, beskeder på deres egen linje */
+      .top { flex-wrap: wrap; gap: 8px; }
+      .top .logo img { height: 34px; }
+      .top .slot { order: 1; flex-basis: 100%; }
+      .top .saved[hidden] { display: none; }
     }
   </style>
 </head>
@@ -572,7 +578,7 @@
       </div>
       <div class="tile" id="ollamaBox" style="display:none">
         <div class="oacts"><button id="ollamaFetch" class="btn sm" type="button">Hent modeller fra Ollama</button><span class="ostat" id="ollamaStatus" role="status"></span></div>
-        <div class="hint">Adresse: <code>http://localhost:11434</code>. Ingen API-nøgle. Overskrifter og uddrag forlader ikke din computer. Listen viser de modeller, du selv har hentet i Ollama; unbAIt DK henter ingen modeller.</div>
+        <div class="hint">Adresse: <code>http://localhost:11434</code>. Ingen API-nøgle. Overskrifter og uddrag forlader ikke din <span class="chrome-only">computer</span><span class="gecko-only">enhed</span>. Listen viser de modeller, du selv har hentet i Ollama; unbAIt DK henter ingen modeller.</div>
         <div class="oorig" id="ollamaOrigins" hidden>
           <div class="hint warn" style="margin-top:0">Ollama afviste kaldet fra unbAIt DK. Ollama skal have lov til at tage imod kald fra udvidelsen:</div>
           <div class="oacts" style="margin-top:8px"><code class="origins" id="ollamaOriginsText"></code><button id="ollamaCopy" class="btn sm" type="button">Kopiér</button></div>
@@ -640,7 +646,7 @@
           <div class="hint" id="jfmHint">JFM-medier er Fyens Stiftstidende, JydskeVestkysten, Århus Stiftstidende og 17 andre lokale og regionale sider fra Jysk Fynske Medier. De slås til og fra samlet.</div></div>
       </div>
     </div>
-    <div class="df"><span>Første gang du sætter flueben ved en ny side, beder Chrome dig om lov til, at unbAIt DK må læse siden.</span></div>
+    <div class="df"><span>Første gang du sætter flueben ved en ny side, beder <span class="chrome-only">Chrome</span><span class="gecko-only">browseren</span> dig om lov til, at unbAIt DK må læse siden.</span></div>
   </section>
 
   <section class="panel" id="pnl-hide" hidden>
@@ -779,7 +785,8 @@
       <b>Amazon Nova</b><span><a href="https://nova.amazon.com/" target="_blank" rel="noopener">nova.amazon.com → API Keys</a></span>
       <b>OpenRouter</b><span><a href="https://openrouter.ai/" target="_blank" rel="noopener">openrouter.ai → Keys</a></span>
     </div>
-    <p class="note">Nøglen gemmes udelukkende lokalt i denne browser og synkroniseres ikke med din Google-konto. Den sendes kun til den valgte udbyder. Chrome indbygget AI kører lokalt og kræver ingen nøgle, men den skal downloades først, <a href="https://developer.chrome.com/docs/ai/get-started" target="_blank" rel="noopener">læs mere her</a>.</p>
+    <p class="note chrome-only">Nøglen gemmes udelukkende lokalt i denne browser og synkroniseres ikke med din Google-konto. Den sendes kun til den valgte udbyder. Chrome indbygget AI kører lokalt og kræver ingen nøgle, men den skal downloades først, <a href="https://developer.chrome.com/docs/ai/get-started" target="_blank" rel="noopener">læs mere her</a>.</p>
+    <p class="note gecko-only">Alt gemmes kun lokalt i denne browser og synkroniseres ikke. Nøglen sendes kun til den valgte udbyder.</p>
       </section>
       <section class="tile"><h4>Gratis muligheder</h4>
     <p>Flere udbydere tilbyder et gratis niveau med begrænsninger på antal kald pr. minut og pr. døgn. Når en grænse er nået, bevares de oprindelige overskrifter, indtil kvoten nulstilles.</p>
@@ -789,7 +796,7 @@
       <li><b>Amazon Nova 2 Lite:</b> gratis op til 500 kald i døgnet, men laver af og til sprogfejl på dansk.</li>
       <li><b>OpenRouter:</b> gratis modeller med 50 kald i døgnet. Free Models Router vælger en tilfældig model og giver ofte dårligt dansk og mærkelige svar. Vælg hellere en fast model.</li>
       <li><b>OpenAI GPT-5.4 mini og nano:</b> kan være gratis, hvis du giver OpenAI lov til at bruge dine data til træning af deres modeller (Data controls → Sharing). Det giver op til 2,5 millioner tokens om dagen, svarende til ca. 1.900 overskrifter.</li>
-      <li><b>Chrome indbygget AI:</b> gratis og kører på din egen computer, så intet sendes ud. Funktionen er eksperimentel, kræver en nyere Chrome og tilstrækkelig hardware, og modellen skal hentes første gang.</li>
+      <li class="chrome-only"><b>Chrome indbygget AI:</b> gratis og kører på din egen computer, så intet sendes ud. Funktionen er eksperimentel, kræver en nyere Chrome og tilstrækkelig hardware, og modellen skal hentes første gang.</li>
     </ul>
       </section>
       <section class="tile"><h4>Forbrug og priser</h4>
@@ -848,9 +855,9 @@
       <li><b>Højreklik på AI-ikonet</b> for <b>Prøv igen</b> (en ny omskrivning med et nyt AI-kald) eller <b>Behold originalen</b> (artiklen omskrives ikke igen). Ikonet bliver så stående nedtonet, og højreklik på det giver <b>Omskriv alligevel</b>.</li>
       <li><b>Statusboksen</b> nederst til højre viser antal omskrevne, ventende og skjulte overskrifter.</li>
       <li>Omskrivninger gemmes i 30 dage, så samme overskrift ikke koster et nyt kald. <b>Slet gemte omskrivninger</b> sletter dem.</li>
-      <li>Under <b>Sider</b> vælger du, hvilke nyhedssider udvidelsen skal være aktiv på. Første gang du tilføjer en ny side, beder Chrome om tilladelse.</li>
+      <li>Under <b>Sider</b> vælger du, hvilke nyhedssider udvidelsen skal være aktiv på. Første gang du tilføjer en ny side, beder <span class="chrome-only">Chrome</span><span class="gecko-only">browseren</span> om tilladelse.</li>
       <li>Under <b>Skjul indhold</b> kan du skjule hele emner, fx sport eller kendte, eller overskrifter med bestemte ord. Skjulte historier sendes ikke til AI-udbyderen og koster derfor ikke noget.</li>
-      <li>Højreklik på en nyhedsside, og vælg <b>unbAIt DK – Pause på …</b> for at holde pause på det medie. Pausen gælder alle faner med mediet, indtil du lukker browseren. Vælg <b>Genoptag</b> for at slå den fra igen. Hver JFM-avis kan pauses for sig, fx <b>Pause på fyens.dk</b>.</li>
+      <li>Højreklik på en nyhedsside, og vælg <b>unbAIt DK – Pause på …</b> for at holde pause på det medie. Pausen gælder alle faner med mediet, indtil du lukker browseren. Vælg <b>Genoptag</b> for at slå den fra igen. Hver JFM-avis kan pauses for sig, fx <b>Pause på fyens.dk</b>.<span class="gecko-only"> Findes ikke i alle browsere.</span></li>
     </ul>
       </section>
       <section class="tile"><h4>Fejlfinding</h4>
@@ -895,7 +902,7 @@
         <button type="button" class="btn" id="bkPick">Vælg fil …</button><input type="file" id="bkFile" accept=".unbait" hidden>
       </div>
     </div>
-    <div class="df"><span>Sikkerhedskopien gemmes som en fil på din computer. Den gemmes ikke i browseren eller hos nogen udbyder.</span></div>
+    <div class="df"><span>Sikkerhedskopien gemmes som en fil på din <span class="chrome-only">computer</span><span class="gecko-only">enhed</span>. Den gemmes ikke i browseren eller hos nogen udbyder.</span></div>
   </section>
 </aside>
 

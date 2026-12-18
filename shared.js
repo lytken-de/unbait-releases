@@ -1,5 +1,5 @@
 "use strict";
-// Fælles værdier og hjælpere. Indlæses før de andre scripts af baggrunden (importScripts), indstillingssiden,
+// Fælles værdier og hjælpere. Indlæses før de andre scripts af baggrunden (importScripts eller manifestets background.scripts), indstillingssiden,
 // det skjulte dokument til Chromes indbyggede AI (local-ai.html) og indholdsscriptet, så de samme ting kun står ét sted.
 
 // Standardprompten: bruges, når der ingen prompt er gemt (ny installation eller tomt felt), og af »Gendan original«.
@@ -26,6 +26,19 @@ Svar altid med én linje: kun den nye overskrift. Ingen kommentarer, forklaringe
 // Til .catch, hvor en fejl ikke må stoppe noget, men skal kunne ses i konsollen. Hvor fejlen er forventet
 // (fx en fane uden indholdsscript), bruges .catch(() => {}) med en kort kommentar om hvorfor.
 const warnErr = (what) => (e) => console.warn("[UnbaitDK]", what + ":", e?.message || e);
+
+// Gecko-udgaven har sit eget manifest med background.scripts (Chrome-udgaven har kun service_worker). Dér gemmes alle
+// indstillinger i storage.local, så intet synkroniseres (bevidst valg), og Chromes indbyggede AI findes ikke
+// Uden udvidelsens API'er (testene indlæser filen i en almindelig side) gælder Chrome-udgavens værdier
+const MANIFEST = globalThis.chrome?.runtime?.getManifest?.() || {};
+const GECKO_BUILD = !!MANIFEST.background?.scripts;
+const SETTINGS_STORE = GECKO_BUILD ? chrome.storage.local : globalThis.chrome?.storage?.sync;
+const SETTINGS_AREA = GECKO_BUILD ? "local" : "sync";
+// Udvidelsen kan kun se motoren, ikke browserens navn; Gecko-udgaven skriver derfor »browseren«
+const BROWSER_NAME = GECKO_BUILD ? "Browseren" : "Chrome";
+const THIS_DEVICE = GECKO_BUILD ? "denne enhed" : "denne computer";
+// Versionen, brugeren ser. Gecko-udgavens manifest har ikke version_name, så den regnes ud fra version (X.0.Y → X.Y)
+const VERSION_NAME = MANIFEST.version_name || String(MANIFEST.version || "").replace(/^(\d+)\.0\.(\d+)$/, "$1.$2");
 
 // Fejl med en kode: koden afgør, hvad der sker (genforsøg, pause, besked), aldrig fejlens tekst, som kan indeholde
 // udbyderens svar. code: "off" (slukket/afbrudt), "http" (+ status, body, quota), "network", "timeout",
@@ -191,6 +204,7 @@ const PROVIDERS = {
   // Chromes indbyggede model (Prompt API / Gemini Nano) – kører lokalt, ingen nøgle, intet sendes ud af huset
   chrome_local: { name: "Chrome indbygget AI", model: "gemini-nano", modelName: "Gemini Nano i Chrome (lokalt, eksperimentel)", keyless: true }
 };
+if (GECKO_BUILD) delete PROVIDERS.chrome_local;   // Chromes indbyggede AI findes kun i Chrome
 // Findes udbyderen? Kun registrets egne poster – ikke fx "constructor" fra Object.prototype (en ændret sikkerhedskopi)
 const isProvider = (p) => typeof p === "string" && Object.hasOwn(PROVIDERS, p);
 // Udbydernes navne (listen »AI-udbyder«, loggen og sikkerhedskopien)
@@ -265,6 +279,19 @@ function modelHealthState(health, p, model, now = Date.now()) {
 
 // Skjul indhold: standardværdierne i storage.sync
 const HIDE_DEFAULTS = { hideCats: [], hidePlus: false, hideAds: false, hideAdsAvisen: false, hideAdsAller: false, skipReelAds: false, hideGames: false, hideDirekteSport: false, hideWords: "", hideMode: "remove" };
+
+// Indstillingerne (storage.sync i Chrome-udgaven, storage.local i Gecko-udgaven) og værdiernes type. Bruges af
+// sikkerhedskopien og til at kende indstillingerne fra resten af storage.local i Gecko-udgaven
+const SETTINGS_TYPES = { enabled: "boolean", provider: "string", openaiModel: "string", openrouterModel: "string", groqModel: "string", ollamaModel: "string", customModels: "object", pool: "array",
+  prompt: "string", standardPrompt: "string", maxWordsFirst: "number", maxWordsRetry: "number", sites: "array", hideCats: "array",
+  hidePlus: "boolean", hideAds: "boolean", hideAdsAvisen: "boolean", hideAdsAller: "boolean", hideDirekteSport: "boolean", skipReelAds: "boolean", hideGames: "boolean", hideWords: "string", hideMode: "string", summaryMode: "string" };
+// Gælder en ændring fra storage.onChanged indstillingerne?
+const isSettingsChange = (changes, area) => area === SETTINGS_AREA && (!GECKO_BUILD || Object.keys(changes).some(k => Object.hasOwn(SETTINGS_TYPES, k)));
+// Alle gemte indstillinger (i Gecko-udgaven uden cache, nøgler og andet fra storage.local)
+async function readAllSettings() {
+  const all = await SETTINGS_STORE.get(null);
+  return GECKO_BUILD ? Object.fromEntries(Object.entries(all).filter(([k]) => Object.hasOwn(SETTINGS_TYPES, k))) : all;
+}
 
 // Resume ved AI-ikonet (sync summaryMode): fra, artiklens uddrag (standard), AI-resume i samme kald som overskriften,
 // eller AI-resume i et eget kald, når brugeren beder om det. Ukendte værdier giver standardvalget
