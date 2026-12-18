@@ -88,13 +88,16 @@
       statusEl = document.createElement("div");
       statusEl.id = "unbait-status";
       statusEl.setAttribute("role", "status");
-      statusEl.style.cssText = `
-        position: fixed; bottom: 12px; right: 12px; z-index: 2147483647;
-        background: #111; color: #fff; padding: 8px 12px; border-radius: 8px;
-        font: 13px/1.3 system-ui,sans-serif; max-width: 320px;
-        box-shadow: 0 4px 16px rgba(0,0,0,.4); pointer-events: none;
-      `;
     }
+    // Smal skærm (som indstillingssidens 560 px): mindre boks, der skjules helt efter 8 sekunder (ellers halvgennemsigtig).
+    // Tjekkes ved hver besked, så en drejet skærm følger med. Hele stilen sættes som cssText (baggrund og synlighed bagefter).
+    // Bredden måles med innerWidth som resten af filen
+    const small = innerWidth <= 560;
+    statusEl.style.cssText = `
+      position: fixed; z-index: 2147483647; color: #fff; box-shadow: 0 4px 16px rgba(0,0,0,.4); pointer-events: none;
+      ${small ? "bottom: 8px; right: 8px; padding: 5px 9px; border-radius: 7px; font: 11px/1.25 system-ui,sans-serif; max-width: 240px;"
+        : "bottom: 12px; right: 12px; padding: 8px 12px; border-radius: 8px; font: 13px/1.3 system-ui,sans-serif; max-width: 320px;"}
+    `;
     // Nogle sider (fx DR) fjerner fremmede elementer, når deres eget script overtager siden
     if (!statusEl.isConnected) (document.body || document.documentElement).appendChild(statusEl);
     statusEl.style.background = isError ? "#b91c1c" : "#111";
@@ -111,12 +114,12 @@
     if (aiName) {
       const sub = document.createElement("div");
       sub.textContent = aiName;
-      sub.style.cssText = "font-size:11px; opacity:.6; margin-top:2px;";
+      sub.style.cssText = `font-size:${small ? 10 : 11}px; opacity:.6; margin-top:2px;`;
       statusEl.appendChild(sub);
     }
     statusEl.style.opacity = "1";
     clearTimeout(statusEl._t);
-    statusEl._t = setTimeout(() => { if (statusEl) statusEl.style.opacity = "0.4"; }, 8000);
+    statusEl._t = setTimeout(() => { if (statusEl) statusEl.style.opacity = small ? "0" : "0.4"; }, 8000);
   }
 
   // Overskriftens tekst læses robust. EB og Se og Hør har overskriften i tre størrelser (alt-title--lg/md/sm) med ét <p>
