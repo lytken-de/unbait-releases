@@ -1407,7 +1407,7 @@ async function initUpdateNotice() {
     $("updGet").hidden = true;
   } else {
     t.append(GECKO_BUILD
-      ? "Lav først en sikkerhedskopi under »Sikkerhedskopi«. Hent filen, og installer den fra browserens side for udvidelser (i WebLibre: Indstillinger → Udvidelser → Install from File)."
+      ? "Lav først en sikkerhedskopi under »Sikkerhedskopi«. Hent filen, og installer den fra browserens side for udvidelser (i WebLibre: Indstillinger → Udvidelser → Install from File). Luk derefter browseren helt, og åbn den igen."
       : "Hent zip-filen, pak den ud over den gamle mappe, og tryk på genindlæs på chrome://extensions.");
     $("updGet").textContent = `Hent version ${info.latest}`; $("updGet").hidden = false;
     $("updGet").onclick = () => { if (UPDATE_ZIP.test(info.zip)) window.open(info.zip, "_blank", "noopener"); };   // UPDATE_ZIP i shared.js

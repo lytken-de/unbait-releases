@@ -1,6 +1,6 @@
 {
-  "version": "2.24",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.24-chrome.zip",
-  "xpi": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.24-gecko.xpi",
-  "notes": "Ny Gecko-udgave (.xpi) til browsere bygget på Firefox' motor, fx WebLibre på Android. Rettet: et kort tryk med en finger på AI-ikonet skifter kun overskriften, og indstillingssiden passer til en smal skærm."
+  "version": "2.25",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.25-chrome.zip",
+  "xpi": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.25-gecko.xpi",
+  "notes": "Statusboksen er mindre på en smal skærm og skjules efter 8 sekunder. Gecko-udgaven: luk og åbn browseren efter installation af en ny version."
 }

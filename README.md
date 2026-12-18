@@ -26,7 +26,7 @@ Indlæses udvidelsen fra en ny mappe, starter den med tomme indstillinger. Brug 
 `.xpi`-filen i `releases/` er en usigneret udgave til browsere bygget på Firefox' motor. Den er afprøvet i WebLibre på Android; andre browsere er ikke afprøvet.
 1. Hent `.xpi`-filen i `releases/` (linket står også i `latest.json` under `xpi`).
 2. I WebLibre: slå **Allow Unsigned Extensions** til under Indstillinger → Udvidelser → Sikkerhed, og installer filen under Indstillinger → Udvidelser → **Install from File**.
-3. Opdatering: lav først en sikkerhedskopi under **Sikkerhedskopi** i indstillingerne, hent den nye `.xpi`, og installer den på samme måde. En udvidelse installeret fra en fil opdateres ikke automatisk.
+3. Opdatering: lav først en sikkerhedskopi under **Sikkerhedskopi** i indstillingerne, hent den nye `.xpi`, og installer den på samme måde. Luk derefter browseren helt, og åbn den igen. En udvidelse installeret fra en fil opdateres ikke automatisk.
 
 Indstillingerne gemmes kun i browseren og synkroniseres ikke.
 
