@@ -21,7 +21,7 @@
 
   // ---------------------------------------------------------------------
   // Tilstand
-  // enabled følger storage.sync, så alle åbne faner følger samme tænd/sluk.
+  // enabled følger indstillingerne (SETTINGS_STORE), så alle åbne faner følger samme tænd/sluk.
   // runId tælles op ved sluk; arbejde fra en tidligere runde må aldrig ændre siden.
   // ---------------------------------------------------------------------
   let enabled = false;
@@ -371,7 +371,7 @@
   }
   async function loadHideCfg() {
     try {
-      const s = await chrome.storage.sync.get(HIDE_DEFAULTS);   // standardværdierne står i shared.js
+      const s = await SETTINGS_STORE.get(HIDE_DEFAULTS);   // standardværdierne står i shared.js
       hideCfg = { cats: Array.isArray(s.hideCats) ? s.hideCats : [], plus: !!s.hidePlus, ads: !!s.hideAds, adsAvisen: !!s.hideAdsAvisen, adsAller: !!s.hideAdsAller, games: !!s.hideGames, direkteSport: !!s.hideDirekteSport,
         words: parseWords(s.hideWords), mode: s.hideMode === "dim" ? "dim" : "remove" };
     } catch {}
@@ -803,9 +803,10 @@
     // Højreklik på ikonet åbner unbAIt DK's lille menu (Prøv igen / Behold originalen / Omskriv alligevel)
     btn.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); openCardMenu(el, btn); });
     btn.addEventListener("mousedown", (e) => { hideTip(); if (e.button === 2) e.stopPropagation(); });
-    // »Uddrag fra artiklen«: boksen ved musen eller tastaturets fokus
-    btn.addEventListener("mouseenter", () => scheduleTip(el, btn));
-    btn.addEventListener("focus", () => scheduleTip(el, btn));
+    // »Uddrag fra artiklen«: boksen ved musen eller tastaturets fokus. Ikke ved tryk med en finger: dér skifter et kort
+    // tryk kun overskriften, og uddraget står i menuen (langt tryk -> »Vis resume«)
+    btn.addEventListener("mouseenter", () => { if (lastPointer !== "touch") scheduleTip(el, btn); });
+    btn.addEventListener("focus", () => { if (lastPointer !== "touch" || btn.matches(":focus-visible")) scheduleTip(el, btn); });
     btn.addEventListener("mouseleave", hideTip);
     btn.addEventListener("blur", hideTip);
     placeToggle(cards.get(el), el, btn);
@@ -1388,8 +1389,12 @@
 button{display:block;width:100%;text-align:left;padding:8px 10px;border:0;border-radius:8px;background:none;color:#E6E9EF;cursor:pointer;font:inherit;margin:0}
 button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}small{display:block;color:#8A93A3;font-size:12px;margin-top:2px}`;
   function closeCardMenu() { menuHost?.remove(); menuHost = null; }
+  // Seneste pegeredskab ("mouse", "touch" eller "pen") fra Pointer Events; afgør, om ikonet viser uddraget ved berøring
+  let lastPointer = "";
+  for (const ev of ["pointerover", "pointerdown"]) document.addEventListener(ev, (e) => { lastPointer = e.pointerType || ""; }, { capture: true, passive: true });
   function openCardMenu(el, btn) {
     closeCardMenu();
+    hideTip();   // også en boks, der venter på at blive vist (langt tryk giver først fokus, så menuen)
     const c = cards.get(el);
     if (!c) return;
     const items = c.kept ? [["again", "Omskriv alligevel", "Ny omskrivning af artiklen"]]
@@ -1435,7 +1440,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   // ---------------------------------------------------------------------
   let summaryMode = "excerpt";
   async function loadSummaryMode() {
-    try { summaryMode = summaryModeOf((await chrome.storage.sync.get({ summaryMode: "excerpt" })).summaryMode); }
+    try { summaryMode = summaryModeOf((await SETTINGS_STORE.get({ summaryMode: "excerpt" })).summaryMode); }
     catch {}
   }
   // Boksen erstatter Chromes egen tekst ved ikonet (aria-label bliver stående)
@@ -1493,7 +1498,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   }
   function showTip(el, btn) {
     const c = cards.get(el);
-    if (!c || !btn.isConnected || !enabled) return;
+    if (!c || !btn.isConnected || !enabled || menuHost) return;   // aldrig oven på menuen
     hideTip();
     tipFor = btn;
     const { host, root } = popHost("unbait-tip");
@@ -1923,7 +1928,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   }
 
   // ---------------------------------------------------------------------
-  // Tænd/sluk – fælles for alle faner via storage.sync
+  // Tænd/sluk – fælles for alle faner via indstillingerne (SETTINGS_STORE)
   // ---------------------------------------------------------------------
   function turnOff() {
     enabled = false;
@@ -2023,13 +2028,13 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   chrome.storage.onChanged.addListener((changes, area) => {
     // Også modelskift hos OpenAI og OpenRouter (Gemini skifter udbyder med modellen)
     // Også puljen og nøglerne (»+ flere« efter modelnavnet)
-    if (area === "sync" && (changes.provider || changes.openaiModel || changes.openrouterModel || changes.groqModel || changes.ollamaModel || changes.customModels || changes.pool)) refreshAiName();
-    if (area === "sync" && changes.summaryMode) { summaryMode = summaryModeOf(changes.summaryMode.newValue); applySummaryMode(); }
-    if (area === "sync" && Object.keys(HIDE_DEFAULTS).some(k => changes[k])) {
+    if (area === SETTINGS_AREA && (changes.provider || changes.openaiModel || changes.openrouterModel || changes.groqModel || changes.ollamaModel || changes.customModels || changes.pool)) refreshAiName();
+    if (area === SETTINGS_AREA && changes.summaryMode) { summaryMode = summaryModeOf(changes.summaryMode.newValue); applySummaryMode(); }
+    if (area === SETTINGS_AREA && Object.keys(HIDE_DEFAULTS).some(k => changes[k])) {
       // Nye skjul-indstillinger gælder med det samme
       loadHideCfg().then(() => { if (!enabled) return; unhideAll(); scan(); updateStatus(); });
     }
-    if (area !== "sync" || !(changes.enabled || changes.sites)) return;
+    if (area !== SETTINGS_AREA || !(changes.enabled || changes.sites)) return;
     if (changes.enabled) globalOn = changes.enabled.newValue !== false;
     if (changes.sites) siteOn = siteEnabled(changes.sites.newValue);
     applyOnOff();
@@ -2039,7 +2044,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
   // heller ingen statusboks. Det gælder også en side, der allerede er åben.
   // Det samme gælder DR's TV- og lydsider.
   let globalOn = false, siteOn = false, pathOff = offPath(), lastPath = location.pathname;
-  // Pause pr. medie fra Chromes højrekliksmenu. Hver JFM-avis har sin egen nøgle (»jfm:fyens.dk«)
+  // Pause pr. medie fra browserens højrekliksmenu. Hver JFM-avis har sin egen nøgle (»jfm:fyens.dk«)
   const PAUSE = (() => {
     const s = UNBAIT_SITES.find(x => x.id === SITE);
     if (!s) return { key: "", name: "" };

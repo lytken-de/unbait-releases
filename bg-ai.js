@@ -383,9 +383,9 @@ const ollamaQueue = serialQueue();
 const OLLAMA_MSG = {
   noModel: "Vælg en Ollama-model i indstillingerne",
   origins: "Ollama afviste kaldet fra unbAIt DK. Ollama skal have lov til at tage imod kald fra udvidelsen (OLLAMA_ORIGINS). Se indstillingerne",
-  offline: "Ingen forbindelse til Ollama på denne computer. Start Ollama, og prøv igen",
-  slow: "Ollama svarede ikke inden for 30 sekunder. Modellen er for langsom på denne computer",
-  noPermission: "Chrome gav ikke lov til Ollama. Vælg Ollama i indstillingerne igen",
+  offline: `Ingen forbindelse til Ollama på ${THIS_DEVICE}. Start Ollama, og prøv igen`,
+  slow: `Ollama svarede ikke inden for 30 sekunder. Modellen er for langsom på ${THIS_DEVICE}`,
+  noPermission: `${BROWSER_NAME} gav ikke lov til Ollama. Vælg Ollama i indstillingerne igen`,
   unknown: (m) => `Ollama kender ikke modellen »${m}«. Vælg en anden model i indstillingerne`
 };
 // Ollamas fejl har koden "ollama", så køen ikke prøver dem igen; kind = nøglen i OLLAMA_MSG
