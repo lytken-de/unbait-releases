@@ -1,6 +1,6 @@
 {
-  "version": "2.25",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.25-chrome.zip",
-  "xpi": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.25-gecko.xpi",
-  "notes": "Statusboksen er mindre på en smal skærm og skjules efter 8 sekunder. Gecko-udgaven: luk og åbn browseren efter installation af en ny version."
+  "version": "2.26",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.26-chrome.zip",
+  "xpi": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.26-gecko.xpi",
+  "notes": "»Hent version« åbner altid den nyeste fil, og indstillingssiden tjekker for ny version, hver gang den åbnes."
 }
