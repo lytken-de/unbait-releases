@@ -1392,13 +1392,17 @@ function initPromptSuggest() {
 async function isGitFolder() {
   try { const r = await fetch(chrome.runtime.getURL(".git/HEAD"), { cache: "no-store" }); return r.ok && /^ref:|^[0-9a-f]{40}/.test((await r.text()).trim()); } catch { return false; }
 }
+// force: et gemt svar kan pege på en fil, der er fjernet fra release-repoet ved en senere udgivelse
+const freshUpdateInfo = () => chrome.runtime.sendMessage({ action: "updateInfo", force: true });
 async function initUpdateNotice() {
   let info;
-  try { info = await chrome.runtime.sendMessage({ action: "updateInfo" }); } catch { return; }
+  try { info = await freshUpdateInfo(); } catch { return; }
   if (!info?.latest || !info.current || cmpVersion(info.latest, info.current) <= 0) return;
   const { updateDismissed } = await chrome.storage.local.get("updateDismissed").catch(() => ({}));
   if (updateDismissed === info.latest) return;
-  const git = !GECKO_BUILD && await isGitFolder();   // Gecko-udgaven installeres altid fra en fil
+  showUpdateNotice(info, !GECKO_BUILD && await isGitFolder());   // Gecko-udgaven installeres altid fra en fil
+}
+function showUpdateNotice(info, git) {
   const nyt = info.notes ? ` Nyt: ${info.notes.replace(/\s+$/, "")}${/[.!?]$/.test(info.notes.trim()) ? "" : "."}` : "";
   $("updTitle").textContent = `Ny version ${info.latest} er klar`;
   const t = $("updText"); t.replaceChildren(`Du har ${info.current}.${nyt} `);
@@ -1410,10 +1414,26 @@ async function initUpdateNotice() {
       ? "Lav først en sikkerhedskopi under »Sikkerhedskopi«. Hent filen, og installer den fra browserens side for udvidelser (i WebLibre: Indstillinger → Udvidelser → Install from File). Luk derefter browseren helt, og åbn den igen."
       : "Hent zip-filen, pak den ud over den gamle mappe, og tryk på genindlæs på chrome://extensions.");
     $("updGet").textContent = `Hent version ${info.latest}`; $("updGet").hidden = false;
-    $("updGet").onclick = () => { if (UPDATE_ZIP.test(info.zip)) window.open(info.zip, "_blank", "noopener"); };   // UPDATE_ZIP i shared.js
+    $("updGet").onclick = () => getUpdate(info);
   }
   $("updLater").onclick = async () => { await chrome.storage.local.set({ updateDismissed: info.latest }).catch(warnErr("Senere")); $("upd").hidden = true; };
   $("upd").hidden = false;
+}
+// Henter versionsfilen igen og åbner den nyeste fil. Kan den ikke hentes, åbnes filen fra beskeden; er der ikke
+// længere en nyere version, skjules beskeden.
+async function getUpdate(info) {
+  const btn = $("updGet");
+  btn.disabled = true;
+  const now = await freshUpdateInfo().catch(warnErr("Hent version"));
+  btn.disabled = false;
+  if (now?.latest && !now.error) {
+    if (cmpVersion(now.latest, now.current) <= 0) { $("upd").hidden = true; return; }
+    showUpdateNotice(now, false);   // knappen findes ikke i en git-mappe
+    info = now;
+  }
+  if (!UPDATE_ZIP.test(info.zip)) return;   // UPDATE_ZIP i shared.js
+  // Efter ventetiden kan browseren blokere window.open som pop op; tabs.create blokeres ikke
+  chrome.tabs.create({ url: info.zip }).catch(warnErr("Hent version"));
 }
 
 

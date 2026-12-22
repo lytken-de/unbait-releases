@@ -291,8 +291,8 @@ async function suggestPrompt({ prompt, maxWordsFirst, maxWordsRetry }) {
 
 // =====================================================================
 // Besked om ny version. Versionsfilen ligger i det offentlige
-// repo lytken-de/unbait-releases (koden bliver i det private repo). Den hentes højst én gang i døgnet – ved start af
-// browseren, ved installation og når indstillingssiden åbnes. Der sendes intet om brugeren; GitHub svarer med
+// repo lytken-de/unbait-releases (koden bliver i det private repo). Den hentes ved installation,
+// når indstillingssiden åbnes, ved »Hent version« og ved start af browseren (her højst én gang i døgnet). Der sendes intet om brugeren; GitHub svarer med
 // »access-control-allow-origin: *«, så der skal ingen ekstra rettighed til.
 // latest.json: { "version": "2.02", "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/…", "xpi": "…", "notes": "…" }
 // zip er Chrome-udgavens fil, xpi Gecko-udgavens. Udgavens egen fil gemmes som zip i updateInfo
@@ -314,7 +314,7 @@ async function checkUpdate(force = false) {
     info = { latest: String(j.version), zip: UPDATE_ZIP.test(file) ? file : "",
       notes: String(j.notes || "").slice(0, 400), checkedAt: Date.now() };
   } catch (e) {
-    info = { ...(updateInfo || {}), checkedAt: Date.now(), error: String(e.message || e) };   // tavst: prøv igen i morgen
+    info = { ...(updateInfo || {}), checkedAt: Date.now(), error: String(e.message || e) };   // tavst: prøves igen næste gang
   }
   await chrome.storage.local.set({ updateInfo: info });
   return info;
