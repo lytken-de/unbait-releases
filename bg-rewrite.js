@@ -6,16 +6,32 @@
 // headlineKey står i shared.js
 const sameHeadline = (a, b) => !!headlineKey(a) && headlineKey(a) === headlineKey(b);
 
-// Svarets anførselstegn fjernes, og ét afsluttende punktum (ikke »…« eller »...«).
 // Markdown-fremhævning fjernes også: nogle modeller sætter **fed** eller *kursiv* om svaret eller enkelte ord
-const QUOTES = /^["'“”»«]+|["'“”»«]+$/g;
 function stripMarkdown(t) {
   return t.replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
     .replace(/(^|[^\p{L}\p{N}*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\p{L}\p{N}*])/gu, "$1$2")
     .replace(/^\*+\s*|\s*\*+$/g, "");
 }
+// Anførselstegn om hele svaret fjernes kun som par: »A« og »B« er to citater og bliver stående.
+// Et enkelt løst tegn yderst fjernes også – men ikke en apostrof (»hos Mads'«)
+const QUOTE_PAIRS = { "»": "«", "«": "»", '"': '"', "“": "”", "”": "”", "„": "“”", "'": "'", "‘": "’" };
+const QUOTE_MARKS = /["“”„»«]/g;
+function stripQuotes(t) {
+  for (;;) {
+    t = t.trim();
+    const first = t[0], last = t.at(-1), inner = t.slice(1, -1);
+    if (t.length > 1 && QUOTE_PAIRS[first]?.includes(last) && !inner.includes(first) && !inner.includes(last)) { t = inner; continue; }
+    if (t.match(QUOTE_MARKS)?.length !== 1) return t;
+    const bare = t.replace(/^["“”„»«]|["“”„»«]$/, "");
+    if (bare === t) return t;
+    t = bare;
+  }
+}
+// Ét afsluttende punktum fjernes (ikke »…« eller »...«)
+const stripDot = (t) => t.trim().replace(/(?<![.…])\.$/, "");
+// Punktummet kan stå både uden for og inden for anførselstegnene, så det fjernes før og efter dem
 function cleanHeadline(t) {
-  return stripMarkdown(String(t).replace(QUOTES, "").trim()).replace(QUOTES, "").trim().replace(/(?<![.…])\.$/, "").trim();
+  return stripDot(stripQuotes(stripDot(stripMarkdown(stripQuotes(stripDot(String(t))))))).trim();
 }
 
 // Afvis svar der ikke lever op til prompten: intet spørgsmål eller udråb,

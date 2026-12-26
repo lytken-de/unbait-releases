@@ -1,6 +1,6 @@
 {
-  "version": "2.26",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.26-chrome.zip",
-  "xpi": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.26-gecko.xpi",
-  "notes": "»Hent version« åbner altid den nyeste fil, og indstillingssiden tjekker for ny version, hver gang den åbnes."
+  "version": "2.27",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.27-chrome.zip",
+  "xpi": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.27-gecko.xpi",
+  "notes": "Rettet: et citat i slutningen af en omskrevet overskrift beholder sit afsluttende anførselstegn. Tryk på »Slet gemte omskrivninger«, hvis gamle overskrifter stadig mangler det."
 }

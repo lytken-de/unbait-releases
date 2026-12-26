@@ -254,7 +254,7 @@ DET HÅNDHÆVER UDVIDELSEN SELV (bør ikke fylde i prompten, medmindre det klart
 - Svar med ? eller ! afvises.
 - Højst ${first} ord i første forsøg og ${retry} ord i andet forsøg (og ca. 9 tegn pr. ord); længere svar afvises.
 - Svar, der er en kommentar om opgaven (fx »Her er en neutral overskrift:«, »Den nye overskrift er …«, »Jeg kan ikke omskrive …«, »ifølge artiklen«), afvises.
-- Anførselstegn og et afsluttende punktum fjernes. »Live:« foran originalen fjernes før kaldet og sættes på igen bagefter.
+- Et par anførselstegn om hele svaret og et afsluttende punktum fjernes; citater i overskriften bliver stående. »Live:« foran originalen fjernes før kaldet og sættes på igen bagefter.
 - Et svar, der er identisk med originalen, vises ikke. Et afvist svar prøves én gang mere.
 
 KRAV TIL DIT SVAR:
