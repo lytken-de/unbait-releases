@@ -155,6 +155,7 @@ async function chooseTarget(settings, chars, signal) {
   const cands = poolCandidates(settings);
   if (cands.length < 2) return { settings };   // ingen pulje: callAI venter selv på plads
   for (;;) {
+    if (signal?.aborted) throw offError("aborted: slukket");   // en annulleret opgave må ikke bruge af grænsen
     let wait = Infinity, firstFull = null;
     for (const c of cands) {
       const cool = (poolCool.get(c.id) || 0) - Date.now();

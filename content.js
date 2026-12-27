@@ -1205,6 +1205,7 @@
         .then(r => ({ html: r?.html || "", finalUrl: r?.finalUrl || "" })))
       .then(r => { if (!r.html) forget(); return r; }, (e) => { forget(); throw e; });
     htmlMemo.delete(url); htmlMemo.set(url, entry);
+    setTimeout(forget, HTML_MEMO_MS);   // ellers blev HTML'en liggende i hukommelsen, så længe fanen er åben
     if (htmlMemo.size > HTML_MEMO_MAX) htmlMemo.delete(htmlMemo.keys().next().value);   // den ældste
     return entry.p;
   }
@@ -1362,6 +1363,15 @@
       : cleanText(job.el) === c.origText;
   }
 
+  // En opgave, der er droppet, mens kortet kortvarigt var taget ud af siden: kortet glemmes, så næste scanning finder
+  // det igen. Skjulte og genbrugte kort klares af unhideRoot og checkReuse
+  function dropJob(job) {
+    const c = cards.get(job.el);
+    if (!enabled || job.runId !== runId || c?.jobToken !== job.token || c.showing === "ai" || isHiddenEl(job.el)) return;
+    resetCard(job.el, false);
+    scheduleScan();
+  }
+
   function later(fn, ms) {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
     timers.add(t);
@@ -1376,7 +1386,7 @@
     pending.sort((a, b) => a.dist - b.dist);
     while (enabled && running < MAX_PARALLEL && pending.length) {
       const job = pending.shift();
-      if (!alive(job)) continue;
+      if (!alive(job)) { dropJob(job); continue; }
       running++;
       runJob(job).finally(() => { running--; updateStatus(); pump(); });
     }
@@ -1627,9 +1637,11 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     const c = cards.get(el);
     if (!c || !enabled) return;
     const group = sameStory(el);
+    // Kortet kan være genbrugt til en anden artikel, mens der ventes på svar
+    const same = (x) => { const o = cards.get(x); return !!o && x.isConnected && o.url === c.url && o.origText === c.origText; };
     if (action === "keep") {
       await chrome.runtime.sendMessage({ action: "keepOriginal", article: c.url, text: c.origText, keep: true }).catch(warnErr("Behold originalen"));
-      group.forEach(markKept); updateStatus(); return;
+      group.filter(same).forEach(markKept); updateStatus(); return;
     }
     if (action === "again") await chrome.runtime.sendMessage({ action: "keepOriginal", article: c.url, text: c.origText, keep: false }).catch(warnErr("Omskriv igen"));
     showStatus(action === "again" ? "Omskriver igen…" : "Prøver igen…");
@@ -1642,7 +1654,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     flushPending();
     if (!enabled) return;
     if (res && res.rewritten) {
-      for (const x of group) if (cards.get(x)?.origText === c.origText && x.isConnected) {
+      for (const x of group) if (same(x)) {
         if (res.summary) cards.get(x).summary = res.summary;
         showRewrite(x, res.rewritten);
       }
@@ -1713,7 +1725,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
     c.jobId = jobId;
     try {
       const context = await fetchContext(el, c, () => alive(job));
-      if (!alive(job)) return;
+      if (!alive(job)) { dropJob(job); return; }
       // En reel på Se og Hør/Billed-Bladet uden beskrivelse hos JW Player sendes ikke til AI'en. En omskrivning
       // fra cachen (genkontrol efter 2 timer) bliver stående, så en fejl hos JW Player ikke fjerner den
       if (!context && jwReelId(c.url)) { c.jobId = null; if (!c.rewritten) el.dataset.unbait = "skipped"; return; }
@@ -1724,7 +1736,7 @@ button:hover,button:focus-visible{background:rgba(255,255,255,.08);outline:none}
         if (reason) { c.jobId = null; hideRoot(root, reason); updateGroups(); updateStatus(); return; }
       }
       const res = await requestRewrite(c, context, jobId);
-      if (!alive(job)) return;
+      if (!alive(job)) { dropJob(job); return; }
       if (res && res.timeout) {
         if ((job.timeouts || 0) < 2) {
           job.timeouts = (job.timeouts || 0) + 1;

@@ -1,6 +1,6 @@
 {
-  "version": "2.27",
-  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.27-chrome.zip",
-  "xpi": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.27-gecko.xpi",
-  "notes": "Rettet: et citat i slutningen af en omskrevet overskrift beholder sit afsluttende anførselstegn. Tryk på »Slet gemte omskrivninger«, hvis gamle overskrifter stadig mangler det."
+  "version": "2.28",
+  "zip": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.28-chrome.zip",
+  "xpi": "https://github.com/lytken-de/unbait-releases/raw/main/releases/unbaitdk-v2.28-gecko.xpi",
+  "notes": "API-nøglerne er bedre beskyttet i Chrome. Rettet: en ældre åben indstillingsside sætter ikke gamle værdier tilbage, annullerede opgaver tæller ikke i gratis-grænsen, og nogle overskrifter blev aldrig omskrevet. Chrome-udgaven kræver nu Chrome 130 eller nyere."
 }

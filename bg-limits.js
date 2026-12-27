@@ -135,6 +135,7 @@ function gateOnce(estimatedTokens, tier = "gemini_free") {
 // Venter på plads i minutvinduet og reserverer en forespørgsel + forventede tokens
 async function freeTierGate(estimatedTokens, signal, tier = "gemini_free") {
   for (;;) {
+    if (signal?.aborted) throw offError("aborted: slukket");   // en annulleret opgave må ikke bruge af grænsen
     const r = await gateOnce(estimatedTokens, tier);
     if (r.full) throw r.full;
     if (r.stamp) return r.stamp;
