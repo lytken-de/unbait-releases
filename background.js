@@ -321,7 +321,7 @@ async function checkUpdate(force = false) {
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
-  await cleanCache();
+  await cleanCache().catch(warnErr("cache-oprydning"));   // en fejl her må ikke stoppe registreringen af siderne
   updateIcon();
   syncSiteScripts();
   syncPauseMenus();

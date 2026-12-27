@@ -66,8 +66,11 @@ function flushLog() {
 // - Udbyder, prompt og tænd/sluk ligger i SETTINGS_STORE: storage.sync (følger Chrome-kontoen) i Chrome-udgaven,
 //   storage.local i Gecko-udgaven.
 // - API-nøgler ligger KUN i storage.local (synkroniseres ikke). storage.local kan fra Chromes side kun læses af
-//   extensionens egne sider og baggrundsscriptet (standardniveauet TRUSTED_CONTEXTS), ikke af indholdsscriptet.
+//   extensionens egne sider og baggrundsscriptet (setAccessLevel nedenfor), ikke af indholdsscriptet.
 // =====================================================================
+// Chromes standardniveau giver indholdsscripts adgang til storage.local. I Gecko-udgaven ligger indstillingerne dér,
+// og indholdsscriptet skal kunne læse dem
+if (!GECKO_BUILD) chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }).catch(warnErr("adgang til storage.local"));
 
 // Et felt i chrome.storage.local, der også holdes i hukommelsen, så det ikke læses ved hver overskrift. Egne skrivninger
 // genkendes i storage.onChanged (own); ændrer andre feltet (indstillingssiden, en gendannelse, en test), læses det

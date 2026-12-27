@@ -374,7 +374,8 @@ function httpError(status, raw) {
 const BUSY_STATUS = new Set([429, 500, 502, 503, 504, 529]);
 const isBusyError = (e) => e?.code === "http" && BUSY_STATUS.has(e.status);
 // Fejl, køen prøver igen: et travlt svar, intet net eller tidsgrænsen for kaldet
-const isRetryable = (e) => isBusyError(e) || e?.code === "network" || e?.code === "timeout";
+// En opbrugt konto (OpenAIs insufficient_quota, HTTP 429) bliver ikke fyldt op af at vente
+const isRetryable = (e) => (isBusyError(e) && !/insufficient_quota/.test(e.body)) || e?.code === "network" || e?.code === "timeout";
 
 // ---- Ollama ----
 const ollamaQueue = serialQueue();

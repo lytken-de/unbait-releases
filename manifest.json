@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "unbAIt DK",
-  "version": "2.0.27",
+  "version": "2.0.28",
+  "minimum_chrome_version": "130",
   "description": "Erstatter clickbait-overskrifter på danske nyhedssider med neutrale overskrifter skrevet af AI. Du vælger selv AI-udbyderen.",
   "permissions": [
     "storage",
@@ -140,5 +141,5 @@
     }
   ],
   "author": "Thomas Lytken",
-  "version_name": "2.27"
+  "version_name": "2.28"
 }

@@ -788,6 +788,16 @@ function saveNow() {
   });
   return saving;
 }
+// Kun de felter, der er ændret siden sidste gemning, skrives. Ellers ville en ældre åben indstillingsside skrive sine
+// gamle værdier (også nøgler) oven i det, en anden fane eller computer har gemt
+let savedSync = {}, savedLocal = {};
+const syncOut = (words) => ({ provider: readForm().provider, prompt: readForm().prompt, ...readHide(), maxWordsFirst: words.first, maxWordsRetry: words.retry, sites: readSites(),
+  openrouterModel: chosenModel.openrouter, openaiModel: chosenModel.openai, groqModel: chosenModel.groq, ollamaModel: chosenModel.ollama,
+  customModels: customModelsOut(), pool: chosenPool, summaryMode: readSummaryMode() });
+// Alle tælleres grænser under deres egen lagernøgle (fx groqLimits, groqLimits:openai/gpt-oss-20b)
+const localOut = (keys, limits) => ({ apiKeys: keys, ...Object.fromEntries(Object.entries(limits).filter(([t, L]) => L && TIER_KEYS[t]).map(([t, L]) => [TIER_KEYS[t], L])) });
+const sortedJson = (v) => JSON.stringify(v, (_, x) => isObj(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1)) : x);
+const onlyChanged = (now, saved) => Object.fromEntries(Object.entries(now).filter(([k, v]) => sortedJson(v) !== sortedJson(saved[k])));
 async function doSave() {
   setSaveState("saving");
   const before = { ...apiKeys };
@@ -800,14 +810,12 @@ async function doSave() {
   const keys = {};
   Object.keys(apiKeys).forEach(k => { if (apiKeys[k]) keys[k] = apiKeys[k]; });
   const snap = snapshot();
+  const newSync = syncOut(words), newLocal = localOut(keys, limits);
   try {
     // Begge skrivninger sendes af sted med det samme (ikke efter hinanden), så de også når frem, når siden lukkes
     await Promise.all([
-      // Alle tælleres grænser under deres egen lagernøgle (fx groqLimits, groqLimits:openai/gpt-oss-20b)
-      chrome.storage.local.set({ apiKeys: keys, ...Object.fromEntries(Object.entries(limits).filter(([t, L]) => L && TIER_KEYS[t]).map(([t, L]) => [TIER_KEYS[t], L])) }),
-      SETTINGS_STORE.set({ provider: s.provider, prompt: s.prompt, ...readHide(), maxWordsFirst: words.first, maxWordsRetry: words.retry, sites: readSites(),
-        openrouterModel: chosenModel.openrouter, openaiModel: chosenModel.openai, groqModel: chosenModel.groq, ollamaModel: chosenModel.ollama,
-        customModels: customModelsOut(), pool: chosenPool, summaryMode: readSummaryMode() })
+      chrome.storage.local.set(onlyChanged(newLocal, savedLocal)),
+      SETTINGS_STORE.set(onlyChanged(newSync, savedSync))
     ]);
   } catch (e) {
     // Ændringerne er IKKE gemt – de bliver stående i felterne og prøves igen ved næste ændring
@@ -816,7 +824,7 @@ async function doSave() {
     showStatus("Kunne ikke gemme: " + (e.message || e) + ". Dine ændringer er ikke gemt.", { error: true });
     return false;
   }
-  TIER_LIMITS = limits;
+  TIER_LIMITS = limits; savedSync = newSync; savedLocal = newLocal;
   const keyChanged = [...new Set([...Object.keys(savedKeys), ...Object.keys(keys)])].filter(p => (savedKeys[p] || "") !== (keys[p] || ""));
   savedKeys = keys;
   if (keyChanged.length) await clearHealthFor(keyChanged);
@@ -879,6 +887,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   showProvider(provider);
   savedSnapshot = snapshot();
   savedWords = readWords();
+  savedSync = syncOut(savedWords); savedLocal = localOut({ ...savedKeys }, allLimits());
   setSaveState("idle");
   updateHome();
 
